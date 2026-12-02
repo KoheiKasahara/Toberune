@@ -10,7 +10,7 @@ use windows::{
 use windows_sys::Win32::{
     Graphics::Gdi::*,
     Storage::FileSystem::{GetDriveTypeW, GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_OFFLINE, INVALID_FILE_ATTRIBUTES},
-    System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+    System::{Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED}, Environment::ExpandEnvironmentStringsW},
     UI::{
         Shell::{ExtractIconExW, SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES},
         WindowsAndMessaging::{DestroyIcon, DrawIconEx, MessageBoxW, DI_NORMAL, HICON, MB_ICONERROR, MB_OK, SW_SHOWNORMAL},
@@ -88,6 +88,31 @@ fn from_buffer(buf: &[u16]) -> Option<String> {
     (end > 0).then(|| String::from_utf16_lossy(&buf[..end]))
 }
 
+fn expanded_local_source(value: &str) -> Option<String> {
+    let raw = wide(value.trim_matches('"'));
+    let needed = unsafe { ExpandEnvironmentStringsW(raw.as_ptr(), null_mut(), 0) };
+    if needed == 0 || needed > 32768 { return None; }
+    let mut buf = vec![0u16; needed as usize];
+    let count = unsafe { ExpandEnvironmentStringsW(raw.as_ptr(), buf.as_mut_ptr(), needed) };
+    if count == 0 || count > needed { return None; }
+    let path = from_buffer(&buf)?;
+    local_disk_path(&path).then_some(path)
+}
+
+fn associated_icon(path: &str, folder: bool, use_resource: bool) -> Option<HICON> {
+    let mut info: SHFILEINFOW = unsafe { zeroed() };
+    let file = wide(path);
+    let attr = if folder { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+    let mut flags = SHGFI_ICON | SHGFI_SMALLICON;
+    // Association lookups do not consult a folder's desktop.ini or a
+    // document's custom remote icon source.
+    if !use_resource { flags |= SHGFI_USEFILEATTRIBUTES; }
+    let result = unsafe {
+        SHGetFileInfoW(file.as_ptr(), attr, &mut info, size_of::<SHFILEINFOW>() as u32, flags)
+    };
+    (result != 0 && !info.hIcon.is_null()).then_some(info.hIcon)
+}
+
 fn link_icon(path: &[u16]) -> Option<HICON> {
     // Read the persisted raw path. Do not invoke Resolve or link tracking.
     unsafe {
@@ -96,36 +121,29 @@ fn link_icon(path: &[u16]) -> Option<HICON> {
         persist.Load(PCWSTR(path.as_ptr()), STGM_READ).ok()?;
         let mut buf = vec![0u16; 32768];
         let mut index = 0;
-        link.GetIconLocation(&mut buf, &mut index).ok()?;
-        let source = if let Some(explicit) = from_buffer(&buf) { explicit } else {
-            buf.fill(0);
-            link.GetPath(&mut buf, null_mut(), SLGP_RAWPATH.0 as u32).ok()?;
-            index = 0;
-            from_buffer(&buf)?
-        };
-        if !local_disk_path(&source) { return None; }
-        let mut small = null_mut();
-        let source = wide(&source);
-        let count = ExtractIconExW(source.as_ptr(), index, null_mut(), &mut small, 1);
-        (count == 1 && !small.is_null()).then_some(small)
+        if link.GetIconLocation(&mut buf, &mut index).is_ok() {
+            if let Some(path) = from_buffer(&buf).and_then(|s| expanded_local_source(&s)) {
+                let mut icon = null_mut();
+                let file = wide(&path);
+                let count = ExtractIconExW(file.as_ptr(), index, null_mut(), &mut icon, 1);
+                if count == 1 && !icon.is_null() { return Some(icon); }
+            }
+        }
+        buf.fill(0);
+        link.GetPath(&mut buf, null_mut(), SLGP_RAWPATH.0 as u32).ok()?;
+        let path = expanded_local_source(&from_buffer(&buf)?)?;
+        let directory = Path::new(&path).is_dir();
+        associated_icon(&path, directory, classify_target(&path, directory) == ItemKind::App)
     }
 }
 
 fn get_icon(path: &str, declared: ItemKind) -> Option<HICON> {
     if !local_disk_path(path) { return None; }
     let kind = classify_target(path, declared == ItemKind::Folder);
-    let file = wide(path);
     if Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
-        if let Some(icon) = link_icon(&file) { return Some(icon); }
+        if let Some(icon) = link_icon(&wide(path)) { return Some(icon); }
     }
-    let mut info: SHFILEINFOW = unsafe { zeroed() };
-    let attributes = if kind == ItemKind::Folder { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
-    // For documents and folders obtain the Shell association icon without
-    // following any custom .url or desktop.ini icon sources.
-    let mut flags = SHGFI_ICON | SHGFI_SMALLICON;
-    if kind != ItemKind::App { flags |= SHGFI_USEFILEATTRIBUTES; }
-    let result = unsafe { SHGetFileInfoW(file.as_ptr(), attributes, &mut info, size_of::<SHFILEINFOW>() as u32, flags) };
-    (result != 0 && !info.hIcon.is_null()).then_some(info.hIcon)
+    associated_icon(path, kind == ItemKind::Folder, kind == ItemKind::App)
 }
 
 const SIDE: usize = 16;
@@ -187,4 +205,20 @@ pub fn shell_icon(target: &str, kind: ItemKind) -> Option<String> {
         encoder.write_header().ok()?.write_image_data(&rgba).ok()?;
     }
     Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_shell_returns_a_real_png_and_skips_remote_icons() {
+        let windows = std::env::var("SystemRoot").expect("Windows system directory");
+        let explorer = Path::new(&windows).join("explorer.exe");
+        let url = shell_icon(explorer.to_str().unwrap(), ItemKind::App).expect("Explorer shell icon");
+        let bytes = STANDARD.decode(url.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 16);
+        assert!(shell_icon(r"\\unavailable.invalid\share\document.pdf", ItemKind::Unc).is_none());
+    }
 }

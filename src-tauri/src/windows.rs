@@ -27,7 +27,9 @@ fn open(app: &AppHandle, kind: &str, prefs: &Settings) -> NativeResult<()> {
         "main"=>"Toberune", "quick"=>"高速検索 — Toberune", "float"=>"フロート — Toberune", "settings"=>"設定 — Toberune",
         "tray"=>return tray(app), _=>return Err("ウィンドウの種類が正しくありません。".into()),
     };
-    let window = if let Some(win) = app.get_webview_window(kind) {
+    let existing = app.get_webview_window(kind);
+    let notify = existing.is_none() || kind == "quick";
+    let window = if let Some(win) = existing {
         if win.is_minimized().map_err(failure)? { win.unminimize().map_err(failure)?; }
         geometry::repair(app,&win)?;
         win
@@ -48,7 +50,7 @@ fn open(app: &AppHandle, kind: &str, prefs: &Settings) -> NativeResult<()> {
     };
     window.show().map_err(failure)?;
     window.set_focus().map_err(failure)?;
-    let _ = app.emit_to(kind,"window-shown",kind);
+    if notify { let _ = app.emit_to(kind,"window-shown",kind); }
     Ok(())
 }
 

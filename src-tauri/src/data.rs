@@ -83,6 +83,11 @@ pub async fn delete_folder(app: AppHandle, id: String) -> NativeResult<()> {
 }
 
 #[tauri::command]
+pub async fn detect_kind(target: String) -> NativeResult<ItemKind> {
+    blocking(move || Ok(classify_target(&target, toberune_platform::is_local_directory(&target)))).await
+}
+
+#[tauri::command]
 pub async fn import_paths(app: AppHandle, paths: Vec<String>, folder_id: Option<String>) -> NativeResult<Vec<Item>> {
     blocking(move || {
         let mut inputs = Vec::with_capacity(paths.len());
@@ -147,24 +152,62 @@ pub async fn launch_item(app: AppHandle, window: WebviewWindow, id: String, conf
     }).await
 }
 
+// Only the active extraction occupies a blocking worker. Requests for the
+// same target recheck the LRU after the permit arrives and reuse its result.
+type IconKey = (String, ItemKind);
+
+#[derive(Default)]
+pub struct IconCache {
+    generation: u64,
+    entries: std::collections::VecDeque<(IconKey, Option<String>)>,
+}
+
+impl IconCache {
+    pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries.clear();
+    }
+
+    fn get(&mut self, key: &IconKey) -> Option<Option<String>> {
+        let index = self.entries.iter().position(|(existing, _)| existing == key)?;
+        let entry = self.entries.remove(index)?;
+        let icon = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(icon)
+    }
+}
+
 #[tauri::command]
 pub async fn item_icon(app: AppHandle, id: String) -> NativeResult<Option<String>> {
-    blocking(move || {
-        let state = app.state::<AppState>();
-        let input = locked(&state.store)?.get_item(&id).map_err(failure)?.input;
-        let key = (input.target, input.kind);
+    let input = query(app.clone(), false, move |store| store.get_item(&id)).await?.input;
+    // Neither URLs nor paths longer than the native Unicode path limit need
+    // an entry in the cache. Cap the resident memory for path keys as well.
+    if matches!(classify_target(&input.target, false), ItemKind::Web | ItemKind::Uri | ItemKind::Unc)
+        || input.target.encode_utf16().take(32768).count() >= 32768 {
+        return Ok(None);
+    }
+    let key = (input.target, input.kind);
+    let state = app.state::<AppState>();
+    let generation = {
         let mut cache = locked(&state.icons)?;
-        if let Some(index) = cache.iter().position(|(existing, _)| existing == &key) {
-            let entry = cache.remove(index).expect("index comes from cache");
-            let icon = entry.1.clone();
-            cache.push_back(entry);
-            return Ok(icon);
-        }
+        if let Some(hit) = cache.get(&key) { return Ok(hit); }
+        cache.generation
+    };
+    let _worker = state.icon_worker.acquire().await.map_err(failure)?;
+    {
+        let mut cache = locked(&state.icons)?;
+        if cache.generation != generation { return Ok(None); }
+        if let Some(hit) = cache.get(&key) { return Ok(hit); }
+    }
+    let (key, icon) = blocking(move || {
         let icon = toberune_platform::shell_icon(&key.0, key.1);
-        if cache.len() >= 128 { cache.pop_front(); }
-        cache.push_back((key, icon.clone()));
-        Ok(icon)
-    }).await
+        Ok((key, icon))
+    }).await?;
+    let mut cache = locked(&state.icons)?;
+    if cache.generation != generation { return Ok(None); }
+    if cache.entries.len() == 128 { cache.entries.pop_front(); }
+    cache.entries.push_back((key, icon.clone()));
+    Ok(icon)
 }
 
 #[cfg(test)]

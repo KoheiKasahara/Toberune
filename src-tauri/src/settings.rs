@@ -111,11 +111,11 @@ fn apply(app: &AppHandle, patch: Map<String, Value>) -> NativeResult<Settings> {
     // dispatches to the window thread.
     let _update = locked(&state.update_gate)?;
     let old = locked(&state.prefs)?.clone();
-    let hotkey_requested = patch.contains_key("hotkey");
+    let old_key = *locked(&state.shortcut)?;
+    let hotkey_requested = patch.contains_key("hotkey") || patch.is_empty() && old_key.is_none();
     let auto_requested = patch.contains_key("autostart");
     let next = old.with_patch(patch)?;
     let next_key = next.hotkey.parse::<Shortcut>().map_err(failure)?;
-    let old_key = *locked(&state.shortcut)?;
     let switch_key = hotkey_requested && old_key != Some(next_key);
     let old_auto = if auto_requested { app.autolaunch().is_enabled().map_err(failure)? } else { next.autostart };
     let change_auto = old_auto != next.autostart;
