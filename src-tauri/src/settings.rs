@@ -1,0 +1,165 @@
+use crate::{blocking, failure, locked, windows, AppState, NativeResult};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+use toberune_core::SortKey;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Settings {
+    pub theme: String,
+    view: String,
+    sort: SortKey,
+    descending: bool,
+    column_widths: BTreeMap<String, u32>,
+    pub hotkey: String,
+    pub close_action: String,
+    pub autostart: bool,
+    pub startup_mode: String,
+    pub float_mode: String,
+    pub always_on_top: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "light".into(), view: "list".into(), sort: SortKey::Manual,
+            descending: false, column_widths: BTreeMap::new(), hotkey: "Ctrl+Alt+Space".into(),
+            close_action: "tray".into(), autostart: false, startup_mode: "main".into(),
+            float_mode: "dock".into(), always_on_top: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn validate(&self) -> NativeResult<()> {
+        if !matches!(self.theme.as_str(), "light" | "dark") || !matches!(self.view.as_str(), "list" | "cards")
+            || !matches!(self.close_action.as_str(), "tray" | "float" | "exit")
+            || !matches!(self.startup_mode.as_str(), "main" | "tray" | "float")
+            || !matches!(self.float_mode.as_str(), "dock" | "button" | "edge") {
+            return Err("表示設定の値が正しくありません。".into());
+        }
+        if self.column_widths.iter().any(|(key, width)|
+            !matches!(key.as_str(), "name" | "kind" | "target" | "tags") || !(40..=4096).contains(width)) {
+            return Err("列幅は 40～4096 の整数で指定してください。".into());
+        }
+        if self.hotkey.is_empty() || self.hotkey.len() > 80 || self.hotkey.parse::<Shortcut>().is_err() {
+            return Err("ホットキーの組み合わせを確認してください。".into());
+        }
+        Ok(())
+    }
+
+    fn with_patch(&self, patch: Map<String, Value>) -> NativeResult<Self> {
+        let mut merged = serde_json::to_value(self).map_err(failure)?;
+        for (key, value) in patch {
+            if key == "columnWidths" {
+                let widths = value.as_object().ok_or("列幅の形式が正しくありません。")?;
+                merged["columnWidths"].as_object_mut().expect("serialized map").extend(widths.clone());
+            } else { merged[key] = value; }
+        }
+        let next: Self = serde_json::from_value(merged).map_err(|_| "設定の形式が正しくありません。")?;
+        next.validate()?;
+        Ok(next)
+    }
+}
+
+fn set_autostart(app: &AppHandle, enabled: bool) -> NativeResult<()> {
+    let manager = app.autolaunch();
+    (if enabled { manager.enable() } else { manager.disable() })
+        .map_err(|e| format!("ログオン時の起動設定を変更できません ({e})。"))
+}
+
+fn register(app: &AppHandle, shortcut: Shortcut) -> NativeResult<()> {
+    app.global_shortcut().register(shortcut)
+        .map_err(|_| "ホットキーを登録できません。他のアプリとの競合を確認してください。".into())
+}
+
+pub fn record_notice(app: &AppHandle, message: String) {
+    let state = app.state::<AppState>();
+    if let Ok(mut notice) = state.notice.lock() { *notice = Some(message.clone()); }
+    let _ = app.emit("hotkey-error", message);
+}
+
+pub fn register_at_startup(app: &AppHandle, settings: &Settings) {
+    let result = settings.hotkey.parse::<Shortcut>().map_err(failure).and_then(|key| {
+        register(app, key)?;
+        *locked(&app.state::<AppState>().shortcut)? = Some(key);
+        Ok(())
+    });
+    if let Err(message) = result { record_notice(app, message); }
+}
+
+#[tauri::command]
+pub fn get_startup_notice(app: AppHandle) -> NativeResult<Option<String>> {
+    Ok(locked(&app.state::<AppState>().notice)?.clone())
+}
+#[tauri::command]
+pub fn get_settings(app: AppHandle) -> NativeResult<Settings> {
+    Ok(locked(&app.state::<AppState>().prefs)?.clone())
+}
+#[tauri::command]
+pub async fn update_settings(app: AppHandle, patch: Map<String, Value>) -> NativeResult<Settings> {
+    blocking(move || apply(&app, patch)).await
+}
+
+fn apply(app: &AppHandle, patch: Map<String, Value>) -> NativeResult<Settings> {
+    let state = app.state::<AppState>();
+    // Serialize concurrent updates without holding the database while a plugin
+    // dispatches to the window thread.
+    let _update = locked(&state.update_gate)?;
+    let old = locked(&state.prefs)?.clone();
+    let hotkey_requested = patch.contains_key("hotkey");
+    let auto_requested = patch.contains_key("autostart");
+    let next = old.with_patch(patch)?;
+    let next_key = next.hotkey.parse::<Shortcut>().map_err(failure)?;
+    let old_key = *locked(&state.shortcut)?;
+    let switch_key = hotkey_requested && old_key != Some(next_key);
+    let old_auto = if auto_requested { app.autolaunch().is_enabled().map_err(failure)? } else { next.autostart };
+    let change_auto = old_auto != next.autostart;
+    if switch_key { register(app, next_key)?; }
+    let mut auto_changed = false;
+    let mut old_unregistered = false;
+    let _windows = locked(&state.window_gate)?;
+    let install = (|| {
+        if change_auto { set_autostart(app, next.autostart)?; auto_changed = true; }
+        if switch_key {
+            if let Some(key) = old_key {
+                app.global_shortcut().unregister(key).map_err(failure)?;
+                old_unregistered = true;
+            }
+        }
+        if old.always_on_top != next.always_on_top {
+            if let Some(float) = app.get_webview_window("float") {
+                float.set_always_on_top(next.always_on_top).map_err(failure)?;
+            }
+        }
+        if old.float_mode != next.float_mode { windows::update_float_mode(app, &next)?; }
+        let value = serde_json::to_value(&next).map_err(failure)?;
+        locked(&state.store)?.set_setting("settings", &value).map_err(failure)
+    })();
+    if let Err(error) = install {
+        if let Some(float) = app.get_webview_window("float") { let _ = float.set_always_on_top(old.always_on_top); }
+        if old.float_mode != next.float_mode { let _ = windows::update_float_mode(app, &old); }
+        if auto_changed { let _ = set_autostart(app, old_auto); }
+        if switch_key {
+            let _ = app.global_shortcut().unregister(next_key);
+            if let Some(key) = old_key.filter(|_| old_unregistered) {
+                if let Err(message) = register(app, key) {
+                    *locked(&state.shortcut)? = None;
+                    record_notice(app, message);
+                }
+            }
+        }
+        return Err(error);
+    }
+    if hotkey_requested {
+        *locked(&state.shortcut)? = Some(next_key);
+        *locked(&state.notice)? = None;
+    }
+    *locked(&state.prefs)? = next.clone();
+    let _ = app.emit("settings-changed", ());
+    Ok(next)
+}

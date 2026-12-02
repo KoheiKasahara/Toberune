@@ -1,0 +1,100 @@
+use crate::{data, geometry, settings, tray, windows};
+use std::{collections::{HashMap,VecDeque}, sync::{atomic::{AtomicBool,Ordering},mpsc,Mutex,MutexGuard}};
+use tauri::{AppHandle,Manager,RunEvent,WindowEvent};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_global_shortcut::{Shortcut,ShortcutState};
+use toberune_storage::{ItemKind,Store};
+
+pub type NativeResult<T> = Result<T,String>;
+
+pub fn failure(error: impl std::fmt::Display) -> String { error.to_string() }
+pub fn locked<T>(mutex: &Mutex<T>) -> NativeResult<MutexGuard<'_,T>> {
+    mutex.lock().map_err(|_| "アプリの状態を読み取れませんでした。".into())
+}
+pub async fn blocking<T: Send+'static>(job: impl FnOnce()->NativeResult<T> + Send+'static) -> NativeResult<T> {
+    tauri::async_runtime::spawn_blocking(job).await.map_err(failure)?
+}
+pub struct AppState {
+    pub store: Mutex<Store>,
+    pub prefs: Mutex<settings::Settings>,
+    pub shortcut: Mutex<Option<Shortcut>>,
+    pub update_gate: Mutex<()>,
+    pub window_gate: Mutex<()>,
+    pub notice: Mutex<Option<String>>,
+    pub confirmations: Mutex<HashMap<String,data::Confirmation>>,
+    pub icons: Mutex<VecDeque<((String,ItemKind),Option<String>)>>,
+    geometry_events: mpsc::Sender<String>,
+}
+
+static OPEN_MAIN: AtomicBool = AtomicBool::new(false);
+
+fn setup(app: &AppHandle) -> Result<(),Box<dyn std::error::Error>> {
+    let dir = app.path().app_local_data_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let store = Store::open(dir.join("toberune.sqlite3"))?;
+    let mut prefs: settings::Settings = store.get_setting("settings")?.map(serde_json::from_value).transpose()?.unwrap_or_default();
+    prefs.validate().map_err(std::io::Error::other)?;
+    if let Ok(enabled) = app.autolaunch().is_enabled() { prefs.autostart = enabled; }
+    let (tx,rx) = mpsc::channel();
+    app.manage(AppState {
+        store:Mutex::new(store),prefs:Mutex::new(prefs.clone()),shortcut:Mutex::default(),
+        update_gate:Mutex::default(),window_gate:Mutex::default(),notice:Mutex::default(),
+        confirmations:Mutex::default(),icons:Mutex::default(),geometry_events:tx,
+    });
+    tray::create(app)?;
+    geometry::watch(app.clone(),rx);
+    settings::register_at_startup(app,&prefs);
+    let mut initial = prefs.startup_mode;
+    if OPEN_MAIN.swap(false,Ordering::SeqCst) { initial = "main".into(); }
+    if initial=="tray" && app.state::<AppState>().notice.lock().is_ok_and(|notice| notice.is_some()) {
+        initial = "settings".into();
+    }
+    if initial!="tray" { windows::dispatch(app,move |app| windows::show(app,&initial)); }
+    Ok(())
+}
+
+pub fn run() -> tauri::Result<()> {
+    let app = tauri::Builder::default()
+        // This plugin must precede opening the database or registering the tray.
+        .plugin(tauri_plugin_single_instance::init(|app,_args,_cwd| {
+            OPEN_MAIN.store(true,Ordering::SeqCst);
+            if app.try_state::<AppState>().is_some() && OPEN_MAIN.swap(false,Ordering::SeqCst) {
+                windows::dispatch(app,|app| windows::show(app,"main"));
+            }
+        }))
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app,_,event| {
+            if event.state==ShortcutState::Pressed { windows::dispatch(app,|app| windows::show(app,"quick")); }
+        }).build())
+        .setup(|app| setup(app.handle()))
+        .on_window_event(|window,event| {
+            let app = window.app_handle();
+            match event {
+                WindowEvent::CloseRequested{api,..} => {
+                    api.prevent_close();
+                    let label = window.label().to_owned();
+                    windows::dispatch(app,move |app| windows::hide(app,&label));
+                }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged{..} => {
+                    if let Some(state) = app.try_state::<AppState>() { let _ = state.geometry_events.send(window.label().to_owned()); }
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            data::list_items,data::list_folders,data::get_item,data::create_item,data::create_items,data::update_item,
+            data::set_pinned,data::set_favorite,data::duplicate_items,data::delete_items,data::move_items,data::reorder_items,
+            data::create_folder,data::rename_folder,data::move_folder,data::delete_folder,data::import_paths,data::launch_item,data::item_icon,
+            settings::get_settings,settings::update_settings,settings::get_startup_notice,windows::show_window,windows::hide_window,
+            windows::set_float_expanded,windows::start_float_drag,windows::minimize_main,windows::exit_app,
+        ])
+        .build(tauri::generate_context!())?;
+    app.run(|_,event| {
+        if let RunEvent::ExitRequested { code:None,api,.. } = event {
+            // Destroying the final WebView leaves the tray alive. Explicit exit
+            // includes a code, allowing Tauri to release the native registrations.
+            api.prevent_exit();
+        }
+    });
+    Ok(())
+}

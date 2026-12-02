@@ -2,5 +2,5 @@
   "identifier": "main-titlebar",
   "description": "The main window uses a custom title bar.",
   "windows": ["main"],
-  "permissions": ["core:window:allow-start-dragging", "core:window:allow-toggle-maximize"]
+  "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
 }

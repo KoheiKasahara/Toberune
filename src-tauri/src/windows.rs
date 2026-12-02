@@ -1,0 +1,129 @@
+use crate::{blocking, failure, geometry, locked, settings::Settings, AppState, NativeResult};
+use tauri::{webview::NewWindowResponse, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+const LABELS: [&str;4] = ["quick","settings","float","main"];
+
+fn dismiss(app: &AppHandle, label: &str) -> NativeResult<()> {
+    if let Some(win) = app.get_webview_window(label) {
+        let save = geometry::save(app,&win);
+        locked(&app.state::<AppState>().confirmations)?.remove(label);
+        win.destroy().map_err(failure)?;
+        save?;
+    }
+    Ok(())
+}
+
+fn tray(app: &AppHandle) -> NativeResult<()> {
+    let mut first_error = None;
+    for label in LABELS {
+        if let Err(e) = dismiss(app,label) { first_error.get_or_insert(e); }
+    }
+    locked(&app.state::<AppState>().icons)?.clear();
+    first_error.map_or(Ok(()), Err)
+}
+
+fn open(app: &AppHandle, kind: &str, prefs: &Settings) -> NativeResult<()> {
+    let title = match kind {
+        "main"=>"Toberune", "quick"=>"高速検索 — Toberune", "float"=>"フロート — Toberune", "settings"=>"設定 — Toberune",
+        "tray"=>return tray(app), _=>return Err("ウィンドウの種類が正しくありません。".into()),
+    };
+    let window = if let Some(win) = app.get_webview_window(kind) {
+        if win.is_minimized().map_err(failure)? { win.unminimize().map_err(failure)?; }
+        geometry::repair(app,&win)?;
+        win
+    } else {
+        let url = WebviewUrl::App(format!("index.html?window={kind}").into());
+        let win = WebviewWindowBuilder::new(app,kind,url)
+            .title(title).visible(false).decorations(matches!(kind,"settings"|"quick"))
+            .resizable(kind!="float").skip_taskbar(matches!(kind,"float"|"quick"))
+            .always_on_top(kind=="quick" || kind=="float" && prefs.always_on_top).shadow(kind!="float")
+            .on_navigation(|url| matches!((url.scheme(),url.host_str()),("tauri",Some("localhost"))|("http",Some("tauri.localhost"))) ||
+                (!cfg!(feature="custom-protocol") && url.scheme()=="http" && url.host_str()==Some("localhost") && url.port()==Some(1420)))
+            .on_new_window(|_,_| NewWindowResponse::Deny).build().map_err(failure)?;
+        if let Err(e) = geometry::restore(app,&win,&prefs.float_mode) {
+            let _ = win.destroy();
+            return Err(e);
+        }
+        win
+    };
+    window.show().map_err(failure)?;
+    window.set_focus().map_err(failure)?;
+    let _ = app.emit_to(kind,"window-shown",kind);
+    Ok(())
+}
+
+pub fn show(app: &AppHandle, kind: &str) -> NativeResult<()> {
+    let state = app.state::<AppState>();
+    let _transition = locked(&state.window_gate)?;
+    let prefs = locked(&state.prefs)?.clone();
+    open(app,kind,&prefs)
+}
+
+pub fn hide(app: &AppHandle, kind: &str) -> NativeResult<()> {
+    let state = app.state::<AppState>();
+    let _transition = locked(&state.window_gate)?;
+    let prefs = locked(&state.prefs)?.clone();
+    match kind {
+        "main" => match prefs.close_action.as_str() {
+            "exit"=>exit(app),
+            "float"=>{ open(app,"float",&prefs)?; dismiss(app,"main") }
+            _=>tray(app),
+        },
+        "quick"|"settings"|"float"=>dismiss(app,kind), "tray"=>tray(app),
+        _=>Err("ウィンドウの種類が正しくありません。".into()),
+    }
+}
+
+pub fn exit(app: &AppHandle) -> NativeResult<()> {
+    for win in app.webview_windows().values() { let _ = geometry::save(app,win); }
+    app.exit(0);
+    Ok(())
+}
+
+// WebView2 creation from synchronous native callbacks can deadlock.
+pub fn dispatch(app: &AppHandle, action: impl FnOnce(&AppHandle)->NativeResult<()> + Send + 'static) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = action(&app) { toberune_platform::show_error(&e); }
+    });
+}
+
+// Caller holds window_gate for the duration of the setting transaction.
+pub fn update_float_mode(app: &AppHandle, settings: &Settings) -> NativeResult<()> {
+    if let Some(win) = app.get_webview_window("float") {
+        geometry::resize_float(app,&win,&settings.float_mode,settings.float_mode=="dock",false,1)?;
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn show_window(app: AppHandle, kind: String) -> NativeResult<()> {
+    blocking(move || show(&app,&kind)).await
+}
+#[tauri::command]
+pub async fn hide_window(app: AppHandle, kind: String) -> NativeResult<()> {
+    blocking(move || hide(&app,&kind)).await
+}
+#[tauri::command]
+pub async fn exit_app(app: AppHandle) -> NativeResult<()> { blocking(move || exit(&app)).await }
+#[tauri::command]
+pub async fn set_float_expanded(app: AppHandle, expanded: bool, detailed: Option<bool>, pin_count: Option<u32>) -> NativeResult<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let _transition = locked(&state.window_gate)?;
+        let mode = locked(&state.prefs)?.float_mode.clone();
+        if let Some(win) = app.get_webview_window("float") {
+            geometry::resize_float(&app,&win,&mode,expanded,detailed.unwrap_or(false),pin_count.unwrap_or(1))?;
+        }
+        Ok(())
+    }).await
+}
+#[tauri::command]
+pub fn start_float_drag(window: WebviewWindow) -> NativeResult<()> {
+    if window.label()=="float" { window.start_dragging().map_err(failure)?; }
+    Ok(())
+}
+#[tauri::command]
+pub fn minimize_main(app: AppHandle) -> NativeResult<()> {
+    if let Some(win) = app.get_webview_window("main") { win.minimize().map_err(failure)?; }
+    Ok(())
+}
