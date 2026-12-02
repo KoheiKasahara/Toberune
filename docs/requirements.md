@@ -1,4 +1,4 @@
-# Lynklet 要件定義書
+# Toberune 要件定義書
 
 - 版: 0.2
 - 作成日: 2026-12-02
@@ -107,9 +107,9 @@ A（Windows Fluent風）の高密度一覧版 v0.2 を採用する。B/Cの比�
 ```text
 src/                     React UI・API境界
 src-tauri/               Tauri・OS連携
-crates/lynklet-core/      共通業務ロジック
-crates/lynklet-storage/   SQLite永続化
-crates/lynklet-platform/  OS依存アダプター
+crates/toberune-core/      共通業務ロジック
+crates/toberune-storage/   SQLite永続化
+crates/toberune-platform/  OS依存アダプター
 tests/e2e/               UI回帰テスト
 tests/performance/       性能測定
 tools/                   dev.bat, build.bat, publish.bat, launch.bat
@@ -142,7 +142,7 @@ docs/                    要件・設計・検証資料
 
 比較対象: Biniware Run、CLaunch、PowerToys Command Palette、Flow Launcher、Quick Access Popup、SyMenu。詳細な対応機能と性能は実機または公式資料で確認し、未確認項目を非対応と断定しない。
 
-Lynkletは、本格的な管理機能と高速起動、複数の常駐表示方式、ワークスペース、完全ローカル運用を一つにまとめる。競合より小さいメモリ値を絶対目標としない。
+Toberuneは、本格的な管理機能と高速起動、複数の常駐表示方式、ワークスペース、完全ローカル運用を一つにまとめる。競合より小さいメモリ値を絶対目標としない。
 
 ## 11. 未確定・要検証事項
 

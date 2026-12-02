@@ -1,4 +1,4 @@
-# Lynklet 開発ルール
+# Toberune 開発ルール
 
 - 着手前に README.md、docs/requirements.md、docs/ui-design.md を読む。
 - Tauri 2 + React + TypeScript + Rust + SQLite。クラウドでブラウザモックと共通ロジックを検証し、Windows固有処理は分離する。
