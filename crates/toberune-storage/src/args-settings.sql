@@ -1,0 +1,3 @@
+ALTER TABLE items ADD COLUMN args TEXT NOT NULL DEFAULT '[]';
+CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+PRAGMA user_version = 3;

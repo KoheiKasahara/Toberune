@@ -1,0 +1,106 @@
+export const kindLabels = {
+  web: 'Web', file: 'ファイル', folder: 'フォルダ', app: 'アプリ',
+  shortcut: 'ショートカット', script: 'スクリプト', unc: '共有', uri: 'URI',
+} as const
+
+export type ItemKind = keyof typeof kindLabels
+export type Scope = 'all' | 'folder' | 'favorites' | 'pinned'
+export type SortKey = 'manual' | 'name' | 'kind' | 'target' | 'tags'
+export type Column = 'name' | 'kind' | 'target' | 'tags'
+export type RuntimeMode = 'desktop' | 'mock' | 'unavailable'
+export type WindowKind = 'main' | 'quick' | 'float' | 'settings' | 'tray'
+export type LaunchResult = 'opened' | 'confirmationRequired' | 'simulated'
+export type Unsubscribe = () => void
+
+export interface Folder {
+  id: string
+  parentId: string | null
+  name: string
+  position: number
+}
+export interface ItemInput {
+  name: string
+  target: string
+  kind: ItemKind
+  folderId?: string | null
+  memo?: string
+  tags?: string[]
+  aliases?: string[]
+  favorite?: boolean
+  pinned?: boolean
+  args?: string[]
+}
+export interface Item extends Required<ItemInput> {
+  id: string
+  position: number
+}
+export type LaunchTarget = Pick<Item, 'target' | 'kind' | 'args'>
+export interface ListQuery {
+  scope?: Scope
+  folderId?: string | null
+  text?: string
+  kind?: ItemKind | null
+  sort?: SortKey
+  descending?: boolean
+  offset?: number
+  limit?: number
+}
+export interface ItemPage { items: Item[]; total: number }
+export interface DropPosition { x: number; y: number }
+export interface Settings {
+  theme: 'light' | 'dark'
+  view: 'list' | 'cards'
+  sort: SortKey
+  descending: boolean
+  columnWidths: Partial<Record<Column, number>>
+  hotkey: string
+  closeAction: 'tray' | 'float' | 'exit'
+  autostart: boolean
+  startupMode: 'main' | 'tray' | 'float'
+  floatMode: 'dock' | 'button' | 'edge'
+  alwaysOnTop: boolean
+}
+export const defaultSettings: Readonly<Settings> = {
+  theme: 'light', view: 'list', sort: 'manual', descending: false, columnWidths: {},
+  hotkey: 'Ctrl+Alt+Space', closeAction: 'tray', autostart: false,
+  startupMode: 'main', floatMode: 'dock', alwaysOnTop: true,
+}
+export interface LauncherApi {
+  readonly mode: RuntimeMode
+  list(query?: ListQuery): Promise<ItemPage>
+  folders(): Promise<Folder[]>
+  getItem(id: string): Promise<Item>
+  createItem(input: ItemInput): Promise<Item>
+  createItems(inputs: ItemInput[]): Promise<Item[]>
+  updateItem(id: string, input: ItemInput): Promise<Item>
+  setFavorite(id: string, favorite: boolean): Promise<Item>
+  setPinned(id: string, pinned: boolean): Promise<Item>
+  duplicateItems(ids: string[]): Promise<Item[]>
+  deleteItems(ids: string[]): Promise<void>
+  moveItems(ids: string[], folderId: string | null, beforeId?: string | null): Promise<void>
+  reorderItems(ids: string[], beforeId?: string | null): Promise<void>
+  createFolder(name: string, parentId?: string | null): Promise<Folder>
+  renameFolder(id: string, name: string): Promise<Folder>
+  moveFolder(id: string, parentId: string | null, beforeId?: string | null): Promise<void>
+  deleteFolder(id: string): Promise<void>
+  launchItem(id: string, confirmed?: boolean, expected?: LaunchTarget): Promise<LaunchResult>
+  detectKind(target: string): Promise<ItemKind>
+  itemIcon(id: string): Promise<string | null>
+  importPaths(paths: string[], folderId: string | null): Promise<Item[]>
+  onDropPaths(handler: (paths: string[], position: DropPosition) => void): Promise<Unsubscribe>
+  getSettings(): Promise<Settings>
+  updateSettings(patch: Partial<Settings>): Promise<Settings>
+  getStartupNotice(): Promise<string | null>
+  onChange(handler: () => void): Promise<Unsubscribe>
+  onSettingsChange(handler: () => void): Promise<Unsubscribe>
+  onWindowShown(handler: (kind: WindowKind) => void): Promise<Unsubscribe>
+  onHotkeyError(handler: (message: string) => void): Promise<Unsubscribe>
+  setMainEditing(editing: boolean): Promise<void>
+  onMainCloseRequested(handler: (action: 'exit') => void): Promise<Unsubscribe>
+  showWindow(kind: WindowKind): Promise<void>
+  hideWindow(kind: WindowKind): Promise<void>
+  setFloatExpanded(expanded: boolean, detailed?: boolean, pinCount?: number): Promise<void>
+  startFloatDrag(): Promise<void>
+  minimizeMain(): Promise<void>
+  exitApp(): Promise<void>
+}

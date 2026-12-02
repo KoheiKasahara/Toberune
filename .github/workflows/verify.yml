@@ -1,0 +1,108 @@
+name: Toberune checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '20 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  frontend:
+    concurrency:
+      group: frontend-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Build and check the offline preview
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')
+        run: |
+          node tools/preview.mjs
+          node tests/preview.mjs
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')
+        with:
+          name: Toberune-browser-preview
+          retention-days: 7
+          path: artifacts/Toberune-preview.html
+      - run: npm run lint
+      - run: npm test
+      - run: npm run test:e2e
+  core:
+    concurrency:
+      group: core-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked -p toberune-core -p toberune-storage -p toberune-platform
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: cargo run --locked --release -p toberune-storage --example performance
+  windows-visual:
+    concurrency:
+      group: windows-visual-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install chromium
+      - name: Compare Windows screenshots with reviewed references
+        run: npm run test:e2e
+      - name: Save failed visual comparisons
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Toberune-visual-differences
+          retention-days: 3
+          if-no-files-found: ignore
+          path: test-results/**/*.png
+  windows:
+    concurrency:
+      group: verify-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: false
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          shared-key: windows-release
+      - run: cargo build --locked --release -p toberune --features custom-protocol
+      - run: cargo test --locked --release -p toberune-platform -p toberune
+      - run: ./tests/performance/windows-smoke.ps1 -Executable target/release/toberune.exe
+      - name: Measure Windows SQLite search latency
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')
+        run: cargo run --locked --release -p toberune-storage --example performance
+
+      - name: Save requested Windows executable
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')
+        uses: actions/upload-artifact@v4
+        with:
+          name: Toberune-Windows-x64
+          retention-days: 7
+          path: target/release/toberune.exe

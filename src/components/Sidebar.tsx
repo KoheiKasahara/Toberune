@@ -1,0 +1,72 @@
+import { useMemo, useState } from 'react'
+import type { MouseEvent } from 'react'
+import { api } from '../api'
+import type { Folder, Scope } from '../api'
+import { folderEntries } from './folders'
+
+export interface Location {
+  scope: Scope
+  folderId: string | null
+}
+
+export const sections = { all: 'すべて', favorites: 'お気に入り', pinned: 'ピン留め' } as const
+const symbols = { all: '▦', favorites: '★', pinned: '⌖' }
+
+export function Sidebar({ folders, location, navigate, create, menu, showWindow }: {
+  folders: Folder[]
+  location: Location
+  navigate(next: Location): void
+  create(parentId: string | null): void
+  menu(folder: Folder, event: MouseEvent): void
+  showWindow(window: 'settings' | 'quick' | 'float'): void
+}) {
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const entries = useMemo(() => folderEntries(folders, collapsed), [folders, collapsed])
+  function toggle(id: string) {
+    setCollapsed(old => {
+      const next = new Set(old)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  return <aside className="sidebar" aria-label="ナビゲーション">
+    <div className="workspace-name">個人ワークスペース</div>
+    <nav aria-label="分類">
+      {(Object.keys(sections) as (keyof typeof sections)[]).map(scope =>
+        <button key={scope} className={'nav' + (location.scope === scope ? ' active' : '')}
+          data-dest-folder={scope === 'all' ? '' : undefined}
+          aria-current={location.scope === scope ? 'page' : undefined}
+          onClick={() => navigate({ scope, folderId: null })}>
+          <span className="nav-symbol" aria-hidden="true">{symbols[scope]}</span>{sections[scope]}
+        </button>)}
+    </nav>
+    <div className="section folder-section"><span>フォルダ</span>
+      <button className="mini-action" title="新しいフォルダ" aria-label="新しいフォルダ" onClick={() => create(null)}>＋</button>
+    </div>
+    <nav aria-label="フォルダ">
+      {entries.map(({ folder, depth, path, hasChildren }) => {
+        const active = location.scope === 'folder' && location.folderId === folder.id
+        return <div key={folder.id} className={'folder-row' + (active ? ' active' : '')} data-dest-folder={folder.id}
+          style={{ paddingInlineStart: Math.min(depth, 7) * 11 }}
+          onContextMenu={event => { event.preventDefault(); menu(folder, event) }}>
+          {hasChildren && <button className="disclosure" aria-expanded={!collapsed.has(folder.id)}
+            aria-label={folder.name + (collapsed.has(folder.id) ? ' を展開' : ' を折りたたむ')}
+            onClick={() => toggle(folder.id)}>{collapsed.has(folder.id) ? '▸' : '▾'}</button>}
+          <button className="nav folder-link" title={path} aria-label={folder.name} aria-current={active ? 'page' : undefined}
+            data-drag-folder={folder.id} draggable={api.mode === 'mock'}
+            onClick={() => navigate({ scope: 'folder', folderId: folder.id })}>
+            <span className="nav-symbol" aria-hidden="true">▰</span>{folder.name}
+          </button>
+          <button className="mini-action folder-more" title={folder.name + ' の操作'} aria-label={folder.name + ' の操作'}
+            onClick={event => menu(folder, event)}>⋯</button>
+        </div>
+      })}
+    </nav>
+    <div className="section">管理</div>
+    <button className="nav" onClick={() => showWindow('quick')}><span className="nav-symbol" aria-hidden="true">⌕</span>高速検索</button>
+    <button className="nav" onClick={() => showWindow('float')}><span className="nav-symbol" aria-hidden="true">▥</span>フロート</button>
+    <button className="nav" onClick={() => showWindow('settings')}><span className="nav-symbol" aria-hidden="true">⚙</span>設定</button>
+  </aside>
+}
