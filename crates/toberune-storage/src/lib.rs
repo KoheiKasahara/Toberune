@@ -4,7 +4,7 @@ mod folders;
 mod items;
 mod query;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 use thiserror::Error;
 pub use toberune_core::{Folder, Item, ItemInput, ItemKind, ItemPage, ListQuery, Scope, SortKey};
@@ -42,12 +42,30 @@ impl Store {
         Self::initialize(Connection::open_in_memory()?)
     }
 
+    pub fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
+        let data: Option<String> = self.conn.query_row(
+            "SELECT value FROM settings WHERE key = ?", [key], |row| row.get(0),
+        ).optional()?;
+        Ok(data.map(|text| serde_json::from_str(&text)).transpose()?)
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: &serde_json::Value) -> Result<()> {
+        let data = serde_json::to_string(value)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO settings(key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, data],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn initialize(mut conn: Connection) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-        if !(0..=2).contains(&version) {
+        if !(0..=3).contains(&version) {
             return Err(StoreError::Version(version));
         }
         if version == 0 {
@@ -55,6 +73,9 @@ impl Store {
         }
         if version < 2 {
             tx.execute_batch(include_str!("dock-pins.sql"))?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("args-settings.sql"))?;
         }
         tx.commit()?;
         conn.pragma_update(None, "journal_mode", "WAL")?;

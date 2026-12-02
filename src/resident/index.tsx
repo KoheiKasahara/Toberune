@@ -1,0 +1,165 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { api, defaultSettings } from '../api'
+import type { Settings, Unsubscribe, WindowKind } from '../api'
+import { FloatWindow } from './FloatWindow'
+import { matchesAccelerator } from './hotkey'
+import { describeError } from './launch'
+import { noticeEvent, showNotice, showResidentWindow } from './navigation'
+import type { ResidentNotice } from './navigation'
+import { QuickSearch } from './QuickSearch'
+import { SettingsWindow } from './SettingsWindow'
+import './resident.css'
+
+export { showResidentWindow } from './navigation'
+
+type Route = WindowKind | 'exit'
+
+function currentRoute(): Route {
+  if (api.mode === 'unavailable') return 'main'
+  const hash = api.mode === 'mock' && location.protocol === 'file:'
+    ? new URLSearchParams(location.hash.slice(1)).get('window') : null
+  const kind = hash ?? new URLSearchParams(location.search).get('window')
+  if (kind === 'quick' || kind === 'settings' || kind === 'float') return kind
+  if (api.mode === 'mock' && (kind === 'tray' || kind === 'exit')) return kind
+  return 'main'
+}
+
+function BrowserTray({ exited, settings }: { exited: boolean; settings: Settings }) {
+  return <section className="resident-panel resident-tray">
+    <header className="resident-heading"><h1>{exited ? '終了しました' : 'トレイ収納中'}</h1><small>ブラウザモック</small></header>
+    <div className="resident-tray-actions">
+      {exited ? <button autoFocus onClick={() => void showResidentWindow(settings.startupMode)}>再起動</button> : <>
+        <button autoFocus onClick={() => void showResidentWindow('main')}>通常画面を開く</button>
+        <button onClick={() => void showResidentWindow('quick')}>高速検索</button>
+        <button onClick={() => void showResidentWindow('float')}>フロート</button>
+        <button onClick={() => void showResidentWindow('settings')}>設定</button>
+        <button onClick={() => void api.exitApp().catch(error => showNotice(describeError(error), true))}>完全終了</button>
+      </>}
+    </div>
+  </section>
+}
+
+export function ResidentRoot({ children }: { children: ReactNode }) {
+  const [route, setRoute] = useState(currentRoute)
+  const [mainVisited, setMainVisited] = useState(route === 'main')
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [settingsError, setSettingsError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [revision, setRevision] = useState(0)
+  const [showEpoch, setShowEpoch] = useState(0)
+  const [notice, setNotice] = useState<ResidentNotice | null>(null)
+  const savedFocus = useRef<HTMLElement | null>(null)
+  const settingsRequest = useRef(0)
+  const previousRoute = useRef(route)
+  const activeSettings = settings ?? defaultSettings
+
+  useEffect(() => {
+    function navigate() {
+      const next = currentRoute()
+      if (previousRoute.current === 'main' && next !== 'main' && document.activeElement instanceof HTMLElement) {
+        savedFocus.current = document.activeElement
+      }
+      previousRoute.current = next
+      if (next === 'main') setMainVisited(true)
+      if (next === 'exit') setMainVisited(false)
+      setRoute(next)
+    }
+    function receiveNotice(event: Event) {
+      setNotice((event as CustomEvent<ResidentNotice>).detail)
+    }
+    window.addEventListener('popstate', navigate)
+    window.addEventListener(noticeEvent, receiveNotice)
+    return () => {
+      window.removeEventListener('popstate', navigate)
+      window.removeEventListener(noticeEvent, receiveNotice)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (api.mode === 'unavailable') return
+    let live = true
+    const unlisten: Unsubscribe[] = []
+    async function attach(subscription: Promise<Unsubscribe>) {
+      try {
+        const stop = await subscription
+        if (live) unlisten.push(stop)
+        else stop()
+      } catch (error) {
+        if (live) showNotice(describeError(error), true)
+      }
+    }
+    async function refreshSettings() {
+      const request = ++settingsRequest.current
+      try {
+        const result = await api.getSettings()
+        if (live && settingsRequest.current === request) { setSettings(result); setSettingsError('') }
+      } catch (error) {
+        if (live && settingsRequest.current === request) setSettingsError(describeError(error))
+      }
+    }
+    void attach(api.onSettingsChange(() => void refreshSettings())).then(() => { if (live) void refreshSettings() })
+    void attach(api.onChange(() => { if (live) setRevision(value => value + 1) }))
+    void attach(api.onWindowShown(kind => {
+      if (live && kind === currentRoute()) {
+        setShowEpoch(value => value + 1)
+        void refreshSettings()
+      }
+    }))
+    void attach(api.onHotkeyError(message => { if (live) showNotice(message, true) }))
+    void api.getStartupNotice().then(message => {
+      if (live && message) showNotice(message, true)
+    }, error => { if (live) showNotice(describeError(error), true) })
+    return () => { live = false; for (const stop of unlisten) stop() }
+  }, [retry])
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = activeSettings.theme
+  }, [activeSettings.theme])
+  useLayoutEffect(() => {
+    if (route === 'main' && savedFocus.current?.isConnected) {
+      savedFocus.current.focus()
+      savedFocus.current = null
+    }
+  }, [route])
+  useEffect(() => {
+    if (!notice || notice.error) return
+    const timer = setTimeout(() => setNotice(null), 4200)
+    return () => clearTimeout(timer)
+  }, [notice])
+  useEffect(() => {
+    if (api.mode !== 'mock' || route === 'exit') return
+    function shortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+          (event.target instanceof Element && event.target.closest('[data-shortcut-editor]')) ||
+          document.querySelector('dialog[open]')) return
+      if (matchesAccelerator(event, activeSettings.hotkey)) {
+        event.preventDefault()
+        void showResidentWindow('quick')
+      }
+    }
+    document.addEventListener('keydown', shortcut)
+    return () => document.removeEventListener('keydown', shortcut)
+  }, [route, activeSettings.hotkey])
+
+  // Preserve the management screen's selection and scroll position in the browser preview.
+  const showManager = route === 'main' || (api.mode === 'mock' && mainVisited)
+  return <>
+    {showManager && <div className="resident-manager-host" hidden={route !== 'main'}>{children}</div>}
+    {route !== 'main' && <div className="resident-host" data-window={route} data-runtime={api.mode}>
+      {route === 'settings' && (settings ? <SettingsWindow key={showEpoch} settings={settings} onSaved={next => {
+        settingsRequest.current++
+        setSettings(next)
+      }} /> : <div role="status">設定を読み込み中…</div>)}
+      {route === 'quick' && <QuickSearch key={showEpoch} revision={revision} />}
+      {route === 'float' && settings && <FloatWindow key={`${settings.floatMode}-${showEpoch}`} mode={settings.floatMode} revision={revision} />}
+      {(route === 'tray' || route === 'exit') && <BrowserTray exited={route === 'exit'} settings={activeSettings} />}
+    </div>}
+    {settingsError && <div className="resident-notice" role="alert">
+      <span>{settingsError}</span><button onClick={() => setRetry(value => value + 1)}>設定を再読込</button>
+    </div>}
+    {notice && <div className="resident-notice" role={notice.error ? 'alert' : 'status'}>
+      <span>{notice.text}</span><button aria-label="通知を閉じる" onClick={() => setNotice(null)}>×</button>
+    </div>}
+  </>
+}

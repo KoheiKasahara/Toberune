@@ -4,7 +4,7 @@ use rusqlite::{params_from_iter, Connection, OptionalExtension, Row};
 use serde_json::from_str;
 use toberune_core::fold;
 
-pub(super) const COLUMNS: &str = "id, folder_id, name, target, kind, memo, tags, aliases, favorite, position, pinned";
+pub(super) const COLUMNS: &str = "id, folder_id, name, target, kind, memo, tags, aliases, favorite, position, pinned, args";
 
 fn decode_error(column: usize, error: serde_json::Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
@@ -24,6 +24,7 @@ fn read_item(row: &Row<'_>) -> rusqlite::Result<Item> {
             aliases: from_str(&row.get::<_, String>(7)?).map_err(|e| decode_error(7, e))?,
             favorite: row.get(8)?,
             pinned: row.get(10)?,
+            args: from_str(&row.get::<_, String>(11)?).map_err(|e| decode_error(11, e))?,
         },
         position: row.get(9)?,
     })

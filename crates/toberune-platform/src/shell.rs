@@ -1,0 +1,174 @@
+use crate::{disk_path, LaunchTarget};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{mem::{size_of, zeroed}, path::Path, process::Command, ptr::{null, null_mut}};
+use toberune_core::{classify_target, ItemKind};
+use windows::{
+    core::{Interface, PCWSTR},
+    Win32::{System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ},
+            UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH}},
+};
+use windows_sys::Win32::{
+    Graphics::Gdi::*,
+    Storage::FileSystem::{GetDriveTypeW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
+    System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+    UI::{
+        Shell::{ExtractIconExW, SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES},
+        WindowsAndMessaging::{DestroyIcon, DrawIconEx, MessageBoxW, DI_NORMAL, HICON, MB_ICONERROR, MB_OK, SW_SHOWNORMAL},
+    },
+};
+
+struct Apartment(bool);
+impl Apartment {
+    fn enter() -> Self {
+        Self(unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) } >= 0)
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 { unsafe { CoUninitialize() } }
+    }
+}
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(Some(0)).collect()
+}
+
+pub fn show_error(message: &str) {
+    let text = wide(message);
+    let title = wide("Toberune");
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
+}
+
+pub fn launch(plan: &LaunchTarget) -> Result<(), String> {
+    if plan.executable {
+        return Command::new(&plan.target).args(&plan.args).spawn().map(|_| ())
+            .map_err(|e| format!("プログラムを起動できませんでした ({e})。"));
+    }
+    let _com = Apartment::enter();
+    let file = wide(&plan.target);
+    let verb = wide("open");
+    let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) } as isize;
+    if result > 32 {
+        Ok(())
+    } else {
+        let reason = match result {
+            2 | 3 => "対象が見つかりません", 5 => "アクセスが拒否されました",
+            31 => "関連付けられたアプリがありません", _ => "Windows が対象を開けませんでした",
+        };
+        Err(format!("{reason} (Shell {result})。"))
+    }
+}
+
+// Never query the actual icons of network drives or remote shortcut targets.
+fn local_disk_path(path: &str) -> bool {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    if !disk_path(path) { return false; }
+    let root = wide(&format!("{}:\\", &path[..1]));
+    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6)
+}
+
+fn from_buffer(buf: &[u16]) -> Option<String> {
+    let end = buf.iter().position(|v| *v == 0)?;
+    (end > 0).then(|| String::from_utf16_lossy(&buf[..end]))
+}
+
+fn link_icon(path: &[u16]) -> Option<HICON> {
+    // Read the persisted raw path. Do not invoke Resolve or link tracking.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let persist: IPersistFile = link.cast().ok()?;
+        persist.Load(PCWSTR(path.as_ptr()), STGM_READ).ok()?;
+        let mut buf = vec![0u16; 32768];
+        let mut index = 0;
+        link.GetIconLocation(&mut buf, &mut index).ok()?;
+        let source = if let Some(explicit) = from_buffer(&buf) { explicit } else {
+            buf.fill(0);
+            link.GetPath(&mut buf, null_mut(), SLGP_RAWPATH.0 as u32).ok()?;
+            index = 0;
+            from_buffer(&buf)?
+        };
+        if !local_disk_path(&source) { return None; }
+        let mut small = null_mut();
+        let source = wide(&source);
+        let count = ExtractIconExW(source.as_ptr(), index, null_mut(), &mut small, 1);
+        (count == 1 && !small.is_null()).then_some(small)
+    }
+}
+
+fn get_icon(path: &str, declared: ItemKind) -> Option<HICON> {
+    if !local_disk_path(path) { return None; }
+    let kind = classify_target(path, declared == ItemKind::Folder);
+    let file = wide(path);
+    if Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+        if let Some(icon) = link_icon(&file) { return Some(icon); }
+    }
+    let mut info: SHFILEINFOW = unsafe { zeroed() };
+    let attributes = if kind == ItemKind::Folder { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+    // For documents and folders obtain the Shell association icon without
+    // following any custom .url or desktop.ini icon sources.
+    let mut flags = SHGFI_ICON | SHGFI_SMALLICON;
+    if kind != ItemKind::App { flags |= SHGFI_USEFILEATTRIBUTES; }
+    let result = unsafe { SHGetFileInfoW(file.as_ptr(), attributes, &mut info, size_of::<SHFILEINFOW>() as u32, flags) };
+    (result != 0 && !info.hIcon.is_null()).then_some(info.hIcon)
+}
+
+const SIDE: usize = 16;
+
+unsafe fn pixels(icon: HICON) -> Option<Vec<u8>> {
+    let dc = CreateCompatibleDC(null_mut());
+    if dc.is_null() { return None; }
+    let mut info: BITMAPINFO = zeroed();
+    info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = SIDE as i32;
+    info.bmiHeader.biHeight = -(SIDE as i32);
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    let mut bits = null_mut();
+    let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bitmap.is_null() { DeleteDC(dc); return None; }
+    let previous = SelectObject(dc, bitmap);
+    let output = (|| {
+        if previous.is_null() || previous as isize == -1 || bits.is_null() { return None; }
+        // Recover straight RGBA for both mask-based and premultiplied icons.
+        let draw = |background| {
+            let data = std::slice::from_raw_parts_mut(bits as *mut u8, SIDE * SIDE * 4);
+            data.fill(background);
+            let drawn = DrawIconEx(dc, 0, 0, icon, SIDE as i32, SIDE as i32, 0, null_mut(), DI_NORMAL);
+            GdiFlush();
+            (drawn != 0).then(|| data.to_vec())
+        };
+        let black = draw(0)?;
+        let white = draw(255)?;
+        let mut rgba = Vec::with_capacity(black.len());
+        for (dark, light) in black.chunks_exact(4).zip(white.chunks_exact(4)) {
+            let alpha = 255 - light[0].saturating_sub(dark[0]);
+            for ch in [2, 1, 0] {
+                rgba.push(if alpha == 0 { 0 } else { (dark[ch] as u32 * 255 / alpha as u32).min(255) as u8 });
+            }
+            rgba.push(alpha);
+        }
+        Some(rgba)
+    })();
+    if !previous.is_null() && previous as isize != -1 { SelectObject(dc, previous); }
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    output
+}
+
+pub fn shell_icon(target: &str, kind: ItemKind) -> Option<String> {
+    if target.contains('\0') { return None; }
+    let _com = Apartment::enter();
+    let icon = get_icon(target, kind)?;
+    let image = unsafe { pixels(icon) };
+    unsafe { DestroyIcon(icon) };
+    let rgba = image?;
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, SIDE as u32, SIDE as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().ok()?.write_image_data(&rgba).ok()?;
+    }
+    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}

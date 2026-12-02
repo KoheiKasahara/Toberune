@@ -54,6 +54,8 @@ pub struct ItemInput {
     pub favorite: bool,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -177,6 +179,9 @@ impl ItemInput {
         if self.memo.contains('\0') {
             return Err(ValidationError("メモに NUL 文字は使用できません。"));
         }
+        if self.args.iter().any(|arg| arg.contains('\0')) {
+            return Err(ValidationError("起動引数に NUL 文字は使用できません。"));
+        }
         Ok(Self {
             name: clean_name(&self.name)?,
             target: target.to_owned(),
@@ -187,6 +192,7 @@ impl ItemInput {
             aliases: clean_labels(&self.aliases)?,
             favorite: self.favorite,
             pinned: self.pinned,
+            args: self.args.clone(),
         })
     }
 

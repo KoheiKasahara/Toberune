@@ -17,6 +17,7 @@ fn fixture(index: usize) -> ItemInput {
         aliases: vec![format!("索引{index:06}")],
         favorite: index % 7 == 0,
         pinned: false,
+        args: Vec::new(),
     }
 }
 

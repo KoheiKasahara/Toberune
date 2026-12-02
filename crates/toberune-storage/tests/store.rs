@@ -12,6 +12,7 @@ fn draft(name: &str, folder: Option<&str>) -> ItemInput {
         aliases: Vec::new(),
         favorite: false,
         pinned: false,
+        args: Vec::new(),
     }
 }
 
@@ -47,7 +48,7 @@ fn migrates_on_first_open_and_data_survives_reopen() {
     assert_eq!(store.list(&find("example")).unwrap().total, 0);
     drop(store);
     let conn = Connection::open(path).unwrap();
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 2);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 3);
     assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
 }
 
@@ -135,6 +136,11 @@ fn paged_order_sorting_and_relative_moves_use_stable_siblings() {
     assert_eq!(result.items.iter().map(|i| &i.id).collect::<Vec<_>>(), [&ids[0], &ids[1], &data[100].id]);
     assert!(db.move_items(&ids, None, Some(&data[100].id)).is_err());
     db.move_items(&ids, None, None).unwrap();
+    db.reorder_items(&[ids[0].clone(), data[1].id.clone()], Some(&data[0].id)).unwrap();
+    let mixed = db.list(&ListQuery { limit: 3, ..Default::default() }).unwrap().items;
+    assert_eq!(mixed.iter().map(|i| &i.id).collect::<Vec<_>>(), [&ids[0], &data[1].id, &data[0].id]);
+    assert_eq!(mixed[0].input.folder_id, None);
+    assert_eq!(mixed[1].input.folder_id, Some(folder.id));
     let root = ListQuery { scope: Scope::Folder, sort: SortKey::Name, descending: true, ..Default::default() };
     let root_page = db.list(&root).unwrap();
     assert_eq!(root_page.total, 2);
@@ -160,4 +166,80 @@ fn partial_or_stale_batches_roll_back_including_the_order_and_search_index() {
     assert_eq!(db.list(&ListQuery::default()).unwrap(), before);
     assert_eq!(db.list(&find("would")).unwrap().total, 0);
     assert_eq!(db.list(&find("original")).unwrap().total, 1);
+}
+
+#[test]
+fn existing_items_migrate_with_independent_dock_pins_and_settings() {
+    for old_version in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../src/schema.sql")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO items (id, folder_id, name, target, kind, memo, tags, aliases, favorite,
+              position, name_key, target_key, tags_key, search_text)
+             VALUES ('first', NULL, '保存済み', 'one.txt', 'file', '', '[]', '[]', 1,
+                     0, '保存済み', 'one.txt', '', '保存済み');",
+        ).unwrap();
+        if old_version == 2 {
+            conn.execute_batch(include_str!("../src/dock-pins.sql")).unwrap();
+            conn.execute("UPDATE items SET pinned = 1 WHERE id = 'first'", []).unwrap();
+        }
+        drop(conn);
+        let mut db = Store::open(&path).unwrap();
+        let old = db.get_item("first").unwrap();
+        assert!(old.input.favorite);
+        assert_eq!(old.input.pinned, old_version == 2);
+        assert!(old.input.args.is_empty());
+        assert_eq!(db.list(&find("保存済み")).unwrap().total, 1);
+        db.set_pinned("first", true).unwrap();
+        let query = ListQuery { scope: Scope::Pinned, ..Default::default() };
+        assert_eq!(db.list(&query).unwrap().items[0].id, "first");
+        let mut executable = draft("エディター", None);
+        executable.kind = ItemKind::App;
+        executable.target = r"C:\Program Files\Editor.exe".into();
+        executable.args = vec!["".into(), "--file".into(), "日本語 \"引数\" & more".into()];
+        executable.pinned = true;
+        let saved = db.create_item(&executable).unwrap();
+        assert_eq!(db.get_item(&saved.id).unwrap().input.args, executable.args);
+        executable.args.push("invalid\0arg".into());
+        assert!(db.update_item(&saved.id, &executable).is_err());
+        let starred = db.set_favorite(&saved.id, true).unwrap();
+        assert_eq!(starred.input.args, saved.input.args);
+        assert!(starred.input.pinned && starred.input.favorite);
+        db.set_pinned("first", false).unwrap();
+        assert!(db.get_item("first").unwrap().input.favorite);
+        assert_eq!(db.list(&query).unwrap().total, 1);
+        assert_eq!(db.get_setting("window").unwrap(), None);
+        let value = serde_json::json!({"x": -100, "display": "二台目"});
+        db.set_setting("window", &serde_json::json!({})).unwrap();
+        db.set_setting("window", &value).unwrap();
+        drop(db);
+        assert_eq!(Store::open(path).unwrap().get_setting("window").unwrap(), Some(value));
+    }
+}
+
+#[test]
+fn independent_writers_append_without_colliding_positions() {
+    use std::sync::{Arc, Barrier};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("concurrent.sqlite3");
+    let barrier = Arc::new(Barrier::new(2));
+    let mut workers = Vec::new();
+    for label in ["東", "西"] {
+        let mut db = Store::open(&path).unwrap();
+        let barrier = Arc::clone(&barrier);
+        workers.push(std::thread::spawn(move || {
+            let batch: Vec<_> = (0..20).map(|i| draft(&format!("{label}{i}"), None)).collect();
+            barrier.wait();
+            db.create_items(&batch).unwrap();
+        }));
+    }
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    let rows = Store::open(path).unwrap().list(&ListQuery::default()).unwrap().items;
+    assert_eq!(rows.len(), 40);
+    assert!(rows.windows(2).all(|pair| pair[0].position < pair[1].position));
 }

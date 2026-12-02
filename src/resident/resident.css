@@ -1,0 +1,163 @@
+/* Resident windows use the manager's Fluent A palette and native window dimensions. */
+.resident-manager-host:not([hidden]) { display: contents; }
+.resident-manager-host[hidden] { display: none; }
+.resident-host {
+  display: grid;
+  width: 100%;
+  height: 100dvh;
+  min-height: 0;
+  place-items: center;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px 'Segoe UI', system-ui, sans-serif;
+}
+.resident-host *, .resident-confirm *, .resident-notice * { box-sizing: border-box; }
+.resident-host button, .resident-confirm button, .resident-notice button,
+.resident-host input:not([type=checkbox]), .resident-host select {
+  min-width: 0;
+  margin: 0;
+  padding: 4px 8px;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.resident-host button, .resident-confirm button, .resident-notice button { cursor: pointer; }
+.resident-host button:hover, .resident-confirm button:hover, .resident-notice button:hover { background: var(--hover); }
+.resident-host button:disabled, .resident-confirm button:disabled { cursor: default; opacity: .55; }
+.resident-host :is(button, input, select):focus-visible, .resident-confirm button:focus-visible,
+.resident-notice button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.resident-host button.primary { background: var(--accent); color: var(--panel); border-color: transparent; }
+.resident-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, calc(100% - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 8px 26px #0002;
+}
+.resident-host[data-runtime=desktop] .resident-panel {
+  width: 100%; max-height: 100%; height: 100%; border: 0; border-radius: 0; box-shadow: none;
+}
+.resident-heading {
+  display: flex; flex: 0 0 auto; align-items: center; gap: 10px;
+  padding: 7px 12px; border-bottom: 1px solid var(--line);
+}
+.resident-heading h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: normal; }
+.resident-heading small, .resident-kind, .resident-host small, .resident-empty, .resident-mock-note { color: var(--muted); }
+.resident-host .resident-close { margin-left: auto; padding: 0 7px; font-size: 19px; line-height: 24px; border: 0; }
+.resident-search-field { padding: 8px 10px 4px; }
+.resident-search-field input { width: 100%; }
+.resident-results { min-height: 0; margin: 0 10px; overflow: auto; }
+.resident-results [role=option] {
+  display: flex; align-items: center; gap: 6px; height: 24px;
+  padding: 0 6px; border-radius: 3px; font-size: 13px; cursor: pointer;
+}
+.resident-results [role=option]:hover { background: var(--hover); }
+.resident-results [role=option][aria-selected=true] { background: var(--selected); }
+.resident-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resident-kind { margin-left: auto; flex: 0 0 auto; font-size: 11px; }
+.resident-empty { margin: 6px 10px; font-size: 12px; }
+.resident-search-footer {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px;
+  margin-top: auto; padding: 6px 10px; border-top: 1px solid var(--line);
+}
+.resident-pages { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.resident-host .resident-pages button { padding: 0 6px; }
+.resident-settings-form { overflow-y: auto; min-height: 0; padding: 0 12px; }
+.resident-settings fieldset { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; }
+.resident-settings legend { margin: 0; padding: 2px 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.resident-setting {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  min-height: 32px; padding: 3px 0; border-bottom: 1px solid var(--line);
+}
+.resident-setting input[type=checkbox] { margin-right: 3px; accent-color: var(--accent); }
+.resident-hotkey-setting { flex-wrap: wrap; }
+.resident-hotkey-setting > div { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.resident-hotkey-setting input { width: 144px; max-width: 100%; }
+.resident-shortcuts {
+  display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 8px 0; font-size: 12px;
+}
+.resident-shortcuts kbd { justify-self: end; font: inherit; color: var(--muted); }
+.resident-mock-note { margin: 8px 0; font-size: 11px; }
+.resident-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 0; }
+.resident-settings .resident-actions {
+  position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line);
+}
+.resident-error { overflow-wrap: anywhere; margin: 6px 0; padding: 4px 8px; border-left: 3px solid var(--accent); }
+.resident-tray-actions { display: flex; flex-wrap: wrap; gap: 5px; padding: 10px 12px; }
+.resident-host[data-window=float] { place-items: center end; }
+.resident-host[data-runtime=mock][data-window=float] { padding-inline-end: 5px; }
+.resident-float {
+  display: flex; flex-direction: column; gap: 3px; width: 100%; height: 100%;
+  min-width: 0; min-height: 0; padding: 4px; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+}
+.resident-host[data-runtime=mock] .resident-float {
+  width: 32px; height: min(var(--dock-length), 100%); box-shadow: 0 5px 20px #0002;
+}
+.resident-host[data-runtime=mock] .resident-float[data-detailed=true] { width: min(300px, 100%); height: min(240px, 100%); }
+.resident-host[data-runtime=mock] .resident-float[data-mode=button][data-expanded=false] { width: 32px; height: 32px; }
+.resident-host[data-runtime=mock] .resident-float[data-mode=edge][data-expanded=false] { width: 12px; height: 96px; padding: 0; }
+.resident-host .resident-float-toggle, .resident-host .resident-float-menu-trigger,
+.resident-host .resident-dock-items > button {
+  display: flex; justify-content: center; align-items: center; flex: 0 0 auto;
+  height: 22px; width: 22px; padding: 0; border: 0; border-radius: 4px; line-height: 1;
+}
+.resident-host .resident-float-toggle { background: #7166b7; color: white; font-size: 13px; font-weight: 700; }
+.resident-float[data-mode=edge][data-expanded=false] { padding: 0; }
+.resident-float[data-mode=edge][data-expanded=false] .resident-float-toggle {
+  width: 100%; height: 100%; background: var(--selected); color: var(--accent);
+}
+.resident-host .resident-float-menu-trigger { font-size: 15px; }
+.resident-dock-items {
+  display: flex; flex: 1 1 auto; flex-direction: column; gap: 3px; min-width: 0; min-height: 0;
+  overflow: auto; scrollbar-width: none; overscroll-behavior: contain;
+}
+.resident-dock-items::-webkit-scrollbar { display: none; }
+.resident-float[data-panel=compact] .resident-item-name { display: none; }
+.resident-float[data-panel=names] .resident-dock-items { scrollbar-width: thin; }
+.resident-float[data-panel=names] .resident-dock-items > button {
+  width: 100%; justify-content: flex-start; gap: 6px; height: 24px; padding: 0 5px;
+}
+.resident-float-menu { display: flex; flex-direction: column; gap: 2px; overflow: auto; }
+.resident-float-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 2px 4px; border-bottom: 1px solid var(--line); }
+.resident-float-heading strong { font-size: 12px; }
+.resident-host .resident-float-heading button { width: 22px; height: 22px; padding: 0; border: 0; }
+.resident-host .resident-float-menu > button { padding: 3px 6px; min-height: 24px; border: 0; text-align: start; }
+.resident-host .resident-drag { cursor: move; touch-action: none; }
+.resident-host .typeicon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: 0 0 16px; }
+.resident-host .typeicon img { width: 16px; height: 16px; }
+.resident-confirm {
+  box-sizing: border-box; width: min(400px, calc(100vw - 8px)); max-height: calc(100dvh - 8px);
+  padding: 10px; font: 13px 'Segoe UI', system-ui, sans-serif; overflow: auto; color: var(--text);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 8px 24px #0003;
+}
+.resident-confirm::backdrop { background: #0006; }
+.resident-confirm h2 { margin: 0 0 6px; font-size: 16px; }
+.resident-confirm p, .resident-confirm dl { margin: 4px 0; }
+.resident-confirm code, .resident-confirm strong { display: block; overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; }
+.resident-confirm dd { margin: 0; }
+.resident-confirm code { user-select: text; }
+.resident-confirm .resident-actions { position: sticky; bottom: 0; padding-bottom: 0; background: var(--panel); }
+.resident-notice {
+  display: flex; position: fixed; z-index: 12; bottom: 12px; left: 50%; transform: translateX(-50%);
+  align-items: center; gap: 8px; padding: 5px 8px; max-width: calc(100% - 12px); width: max-content;
+  max-height: calc(100% - 12px); overflow: auto; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--text); box-shadow: 0 3px 18px #0003; font-size: 12px;
+}
+.resident-notice span { min-width: 0; overflow-wrap: anywhere; }
+@media (max-height: 160px) and (min-aspect-ratio: 2/1) {
+  .resident-float[data-detailed=false] { flex-direction: row; }
+  .resident-float[data-detailed=false] .resident-dock-items { flex-direction: row; }
+  .resident-host[data-runtime=mock] .resident-float[data-expanded=true][data-detailed=false] {
+    width: min(var(--dock-length), 100%); height: 32px;
+  }
+  .resident-host[data-runtime=mock] .resident-float[data-mode=edge][data-expanded=false] { width: 96px; height: 12px; }
+  .resident-confirm { padding: 4px 8px; }
+}

@@ -7,16 +7,16 @@ use toberune_core::fold;
 
 const INSERT: &str = "INSERT INTO items
     (id, folder_id, name, target, kind, memo, tags, aliases, favorite,
-     name_key, target_key, tags_key, search_text, position, pinned)
+     name_key, target_key, tags_key, search_text, position, pinned, args)
     VALUES (COALESCE(?1, lower(hex(randomblob(16)))), ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-            ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
     RETURNING id, position";
 
 const UPDATE: &str = "UPDATE items SET
     folder_id = ?2, name = ?3, target = ?4, kind = ?5, memo = ?6, tags = ?7,
     aliases = ?8, favorite = ?9, name_key = ?10, target_key = ?11, tags_key = ?12,
     search_text = ?13, position = CASE WHEN folder_id IS ?2 THEN position ELSE ?14 END,
-    pinned = ?15
+    pinned = ?15, args = ?16
     WHERE id = ?1 RETURNING id, position";
 
 fn next_position(conn: &Connection) -> Result<i64> {
@@ -37,6 +37,7 @@ fn write_item(
             serde_json::to_string(&input.tags)?, serde_json::to_string(&input.aliases)?,
             input.favorite, fold(&input.name), fold(&input.target),
             fold(&input.tags.join("\u{1f}")), input.search_text(), position, input.pinned,
+            serde_json::to_string(&input.args)?,
         ],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()?.ok_or(StoreError::ItemNotFound)?;
@@ -49,6 +50,11 @@ fn check_ids(ids: &[String]) -> Result<()> {
         return Err(StoreError::Invalid("項目が重複しています。"));
     }
     Ok(())
+}
+
+enum Destination<'a> {
+    KeepFolders,
+    Folder(Option<&'a str>),
 }
 
 impl Store {
@@ -84,8 +90,16 @@ impl Store {
     }
 
     pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<Item> {
+        self.set_flag(id, pinned, "UPDATE items SET pinned = ? WHERE id = ?")
+    }
+
+    pub fn set_favorite(&mut self, id: &str, favorite: bool) -> Result<Item> {
+        self.set_flag(id, favorite, "UPDATE items SET favorite = ? WHERE id = ?")
+    }
+
+    fn set_flag(&mut self, id: &str, value: bool, sql: &str) -> Result<Item> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if tx.execute("UPDATE items SET pinned = ? WHERE id = ?", params![pinned, id])? == 0 {
+        if tx.execute(sql, params![value, id])? == 0 {
             return Err(StoreError::ItemNotFound);
         }
         let item = item_by_id(&tx, id)?;
@@ -130,19 +144,39 @@ impl Store {
         folder_id: Option<&str>,
         before_id: Option<&str>,
     ) -> Result<()> {
+        self.place_items(ids, Destination::Folder(folder_id), before_id)
+    }
+
+    /// Reorder a filtered or global view while keeping every folder assignment.
+    pub fn reorder_items(&mut self, ids: &[String], before_id: Option<&str>) -> Result<()> {
+        self.place_items(ids, Destination::KeepFolders, before_id)
+    }
+
+    fn place_items(
+        &mut self,
+        ids: &[String],
+        destination: Destination<'_>,
+        before_id: Option<&str>,
+    ) -> Result<()> {
         check_ids(ids)?;
         if ids.is_empty() {
             return Ok(());
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_folder(&tx, folder_id)?;
+        let (folder_id, keep_folders) = match destination {
+            Destination::KeepFolders => (None, true),
+            Destination::Folder(id) => {
+                ensure_folder(&tx, id)?;
+                (id, false)
+            }
+        };
         let first = if let Some(anchor) = before_id {
             if ids.iter().any(|id| id == anchor) {
                 return Err(StoreError::Invalid("移動先には選択外の項目を指定してください。"));
             }
             let position: i64 = tx.query_row(
-                "SELECT position FROM items WHERE id = ? AND folder_id IS ?",
-                params![anchor, folder_id], |row| row.get(0),
+                "SELECT position FROM items WHERE id = ? AND (? OR folder_id IS ?)",
+                params![anchor, keep_folders, folder_id], |row| row.get(0),
             ).optional()?.ok_or(StoreError::Invalid("移動先の項目が見つかりません。"))?;
             // Make room across the entire collection so manual order is also
             // deterministic in the All view. Unselected siblings keep their order.
@@ -153,9 +187,12 @@ impl Store {
             next_position(&tx)?
         };
         {
-            let mut update = tx.prepare_cached("UPDATE items SET folder_id = ?, position = ? WHERE id = ?")?;
+            let mut update = tx.prepare_cached(
+                "UPDATE items SET folder_id = CASE WHEN ?1 THEN folder_id ELSE ?2 END,
+                 position = ?3 WHERE id = ?4"
+            )?;
             for (index, id) in ids.iter().enumerate() {
-                if update.execute(params![folder_id, first + index as i64, id])? == 0 {
+                if update.execute(params![keep_folders, folder_id, first + index as i64, id])? == 0 {
                     return Err(StoreError::ItemNotFound);
                 }
             }

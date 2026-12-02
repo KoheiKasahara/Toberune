@@ -53,6 +53,7 @@ impl ItemInput {
             aliases: Vec::new(),
             favorite: false,
             pinned: false,
+            args: Vec::new(),
         }.cleaned()
     }
 }
