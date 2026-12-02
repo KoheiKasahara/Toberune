@@ -23,7 +23,10 @@ impl Bounds {
     fn float_layout(&mut self, (w,h): (f64,f64), mode: &str, expanded: bool, detailed: bool, pins: u32) {
         let edge = self.nearest_edge(w, h);
         let horizontal = matches!(edge, Edge::Top | Edge::Bottom);
-        let center = (self.left + self.width / 2., self.top + self.height / 2.);
+        // Preserve the location within the available work area on each axis.
+        // Expanding then shrinking at an edge must not move the dock inward.
+        let horizontal_fraction = (self.left / (w - self.width).max(1.)).clamp(0., 1.);
+        let vertical_fraction = (self.top / (h - self.height).max(1.)).clamp(0., 1.);
         let pins = pins.clamp(1,8) as f64;
         let length = 10. + 22. * (pins + 2.) + 3. * (pins + 1.);
         let (width, height) = if detailed { (300.,240.) } else {
@@ -37,8 +40,8 @@ impl Bounds {
         };
         self.width = width;
         self.height = height;
-        self.left = center.0 - width / 2.;
-        self.top = center.1 - height / 2.;
+        self.left = horizontal_fraction * (w - width).max(0.);
+        self.top = vertical_fraction * (h - height).max(0.);
         if mode == "edge" {
             match edge {
                 Edge::Left => self.left = 0., Edge::Right => self.left = w - width,
@@ -183,6 +186,19 @@ mod tests {
         b.float_layout((1200.,900.),"edge",true,true,4);
         assert_eq!((b.left,b.width,b.height),(900.,300.,240.));
         b.float_layout((1200.,900.),"edge",false,false,4);
-        assert_eq!((b.left,b.top,b.width,b.height),(1188.,250.,12.,96.));
+        assert_eq!((b.left,b.width,b.height),(1188.,12.,96.));
+        assert!((b.top - 250.).abs() < 0.001);
+    }
+
+    #[test]
+    fn opening_details_preserves_a_free_buttons_right_edge() {
+        let mut button = Bounds {
+            monitor: None, left: 1168., top: 400., width: 32., height: 32., maximized: false,
+        };
+        button.float_layout((1200., 900.), "button", true, true, 1);
+        assert_eq!(button.left + button.width, 1200.);
+        button.float_layout((1200., 900.), "button", false, false, 1);
+        assert_eq!((button.left, button.width), (1168., 32.));
+        assert!((button.top - 400.).abs() < 0.001);
     }
 }

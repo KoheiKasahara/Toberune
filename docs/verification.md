@@ -58,6 +58,8 @@ GitHub ActionsのWindows x64ランナーでリリース版を起動した。WebV
 
 [起動・収納・復帰・Rust検索の計測ログ](https://github.com/KoheiKasahara/Toberune/actions/runs/46949810887/job/143707607910)
 
+後続のWindowsスモークでは、登録された Ctrl+Alt+Space を実際に送り、高速検索の入力欄の表示とEscによる終了を確認した。この実行では起動8,323 ms、トレイからの再表示867 ms、一覧110.6 MiB／333.5 MiB、トレイ5.3 MiB／32.1 MiB（Private Bytes／Working Set）だった。10万件の1件一致・全件一致・日本語2文字の中央値は0.532、47.936、34.025 ms。全件一致のp95は59.576 msだった。[Windowsスモークと検索ログ](https://github.com/KoheiKasahara/Toberune/actions/runs/46953059909/job/143719539260)
+
 ## Windows での受入確認
 
 常駐メモリは、本体と子孫のWebView2プロセスを合計したPrivate BytesとWorking Setを別々に記録する。CPUは1コアを100%として2秒間の差分を取る。CIの起動・復帰時間にはUI Automationが一覧の「すべて」を検出するまでの時間を含む。

@@ -137,6 +137,8 @@ for (const viewport of viewports) {
     ])
     const changed = await comparePixels(page, refPng, appPng)
     const metrics = JSON.stringify({ viewport, original, approved, actual, nameBandChangedFraction: changed }, null, 2)
+    console.log(size + ' rows original/equal-area/app=' + [original.fullRows, approved.fullRows, actual.fullRows].join('/') +
+      ' nameWidth=' + actual.nameWidth + ' nameBandChangedFraction=' + changed)
     await info.attach('視覚比較', { contentType: 'application/json', body: metrics })
     if (captureCandidates) await writeFile(info.outputPath('metrics-' + size + '.json'), metrics)
 

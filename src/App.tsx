@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { api, defaultSettings, kindLabels } from './api'
 import type { Folder, Item, ItemKind, ListQuery, Settings, SortKey } from './api'
@@ -15,9 +15,10 @@ import { Editor, FolderDialog, MoveItemsDialog } from './components/Editor'
 import type { FolderTask } from './components/Editor'
 import { ContextMenu } from './components/ContextMenu'
 import type { MenuAction } from './components/ContextMenu'
+import { visibleItem, visibleSelection } from './components/selection'
 
 type Panel = { type: 'edit'; item?: Item } | { type: 'folder'; task: FolderTask } |
-  { type: 'delete' | 'move'; ids: string[] }
+  { type: 'delete' | 'move'; ids: string[]; query: ListQuery }
 type Menu = ({ type: 'items'; item: Item; ids: string[] } | { type: 'folder'; folder: Folder }) & { x: number; y: number }
 const home: Location = { scope: 'all', folderId: null }
 const sorts: Record<SortKey, string> = { manual: '手動順', name: '名前順', kind: '種別順', target: 'リンク先順', tags: 'タグ順' }
@@ -50,6 +51,12 @@ function Manager() {
     scope: location.scope, folderId: location.folderId, text: search.trim(), kind: kind || null,
     sort: settings.sort, descending: settings.descending,
   }), [location, search, kind, settings.sort, settings.descending])
+  const latestSelection = useRef(selection)
+  const latestQuery = useRef(query)
+  useLayoutEffect(() => {
+    latestSelection.current = selection
+    latestQuery.current = query
+  }, [selection, query])
   const currentFolder = location.scope === 'folder' ? location.folderId : null
   const currentName = location.scope === 'folder' ? folders.find(f => f.id === location.folderId)?.name ?? 'フォルダ' : sections[location.scope]
   const notify = useCallback((text: string, error = false) => {
@@ -61,7 +68,17 @@ function Manager() {
   useEffect(() => () => clearTimeout(timer.current), [])
   const closeMenu = useCallback(() => setMenu(null), [])
   const closePanel = useCallback(() => setPanel(null), [])
-  const refresh = useCallback(() => setRevision(value => value + 1), [])
+  const refresh = useCallback(() => { setMenu(null); setRevision(value => value + 1) }, [])
+  useEffect(() => {
+    const snapshot = latestSelection.current
+    if (!snapshot.size) return
+    let cancelled = false
+    void visibleSelection([...snapshot], query, () => cancelled).then(ids => {
+      if (!cancelled && ids.length !== snapshot.size)
+        select(current => current === snapshot ? new Set(ids) : current)
+    }).catch(error => { if (!cancelled) onError(error) })
+    return () => { cancelled = true }
+  }, [query, revision, onError])
 
   useEffect(() => {
     let current = true
@@ -142,17 +159,37 @@ function Manager() {
     return () => window.removeEventListener('keydown', shortcut)
   }, [blocked])
 
-  function toggleFavorite(item: Item) {
-    return api.setFavorite(item.id, !item.favorite)
+  function removeFromSelection(ids: string[]) {
+    select(previous => {
+      const next = new Set(previous)
+      for (const id of ids) next.delete(id)
+      return next.size === previous.size ? previous : next
+    })
+  }
+  async function toggleFavorite(item: Item) {
+    await api.setFavorite(item.id, !item.favorite)
+    if (item.favorite && query.scope === 'favorites') removeFromSelection([item.id])
+  }
+  async function checked(ids: string[], scope: ListQuery) {
+    const selected = await visibleSelection(ids, scope)
+    if (latestQuery.current !== scope) return []
+    if (selected.length !== ids.length) {
+      const valid = new Set(selected)
+      removeFromSelection(ids.filter(id => !valid.has(id)))
+      return []
+    }
+    return selected
+  }
+  async function perform(action: SelectionAction, requested: string[]) {
+    const ids = await checked(requested, query)
+    if (!ids.length) return
+    if (action !== 'duplicate') { setPanel({ type: action, ids, query }); return }
+    const items = await api.duplicateItems(ids)
+    select(new Set(items.map(item => item.id)))
+    notify(items.length + ' 件のリンクを複製しました。')
   }
   function act(action: SelectionAction, ids: string[]) {
-    if (!ids.length) return
-    if (action === 'duplicate') {
-      void api.duplicateItems(ids).then(items => {
-        select(new Set(items.map(item => item.id)))
-        notify(items.length + ' 件のリンクを複製しました。')
-      }).catch(onError)
-    } else setPanel({ type: action, ids })
+    void perform(action, ids).catch(onError)
   }
   const drag = useManagerDrag({
     currentFolder, selected: selection, blocked, onError,
@@ -171,24 +208,27 @@ function Manager() {
         await api.moveFolder(source.id, target.parentId, beforeId)
         return
       }
+      const ids = await checked(source.ids, query)
+      if (!ids.length) return
       if (dest.kind === 'folder') {
-        await api.moveItems(source.ids, dest.id)
-        notify(source.ids.length + ' 件のリンクを移動しました。')
+        await api.moveItems(ids, dest.id)
+        if (query.scope === 'folder' && query.folderId !== dest.id) removeFromSelection(ids)
+        notify(ids.length + ' 件のリンクを移動しました。')
         return
       }
       if (settings.sort !== 'manual' || settings.descending) {
         notify('手動順を選ぶと並べ替えできます。')
         return
       }
-      if (dest.kind === 'row' && source.ids.includes(dest.id)) return
+      if (dest.kind === 'row' && ids.includes(dest.id)) return
       let before = dest.kind === 'row' ? dest.id : null
       if (dest.kind === 'row' && dest.after) {
         const next = await api.list({ ...query, scope: dest.favorites ? 'favorites' : query.scope,
-          offset: dest.index + 1, limit: source.ids.length + 1 })
-        const moving = new Set(source.ids)
+          offset: dest.index + 1, limit: ids.length + 1 })
+        const moving = new Set(ids)
         before = next.items.find(item => !moving.has(item.id))?.id ?? null
       }
-      await api.reorderItems(source.ids, before)
+      await api.reorderItems(ids, before)
     },
     async importFiles(paths, folderId, mockFileDrop) {
       const added = await api.importPaths(paths, folderId)
@@ -219,12 +259,24 @@ function Manager() {
       ]
     }
     const { ids, item } = menu
+    function single(action: (current: Item) => void | Promise<unknown>) {
+      return () => {
+        void visibleItem(item.id, query).then(current => {
+          if (latestQuery.current !== query) return
+          if (!current) { removeFromSelection([item.id]); return }
+          return action(current)
+        }).catch(onError)
+      }
+    }
     return [
       ...(ids.length === 1 ? [
-        { label: '起動', run: () => launch.request(item) },
-        { label: '編集', run: () => setPanel({ type: 'edit', item }) },
-        { label: item.favorite ? 'お気に入りを解除' : 'お気に入りに追加', run: () => { void toggleFavorite(item).catch(onError) } },
-        { label: item.pinned ? 'ピン留めを解除' : 'フロートにピン留め', run: () => { void api.setPinned(item.id, !item.pinned).catch(onError) } },
+        { label: '起動', run: single(current => launch.request(current)) },
+        { label: '編集', run: single(current => setPanel({ type: 'edit', item: current })) },
+        { label: item.favorite ? 'お気に入りを解除' : 'お気に入りに追加', run: single(toggleFavorite) },
+        { label: item.pinned ? 'ピン留めを解除' : 'フロートにピン留め', run: single(async current => {
+          await api.setPinned(current.id, !current.pinned)
+          if (current.pinned && query.scope === 'pinned') removeFromSelection([current.id])
+        }) },
       ] : []),
       { label: '複製', run: () => act('duplicate', ids) },
       { label: 'フォルダへ移動', run: () => act('move', ids) },
@@ -306,18 +358,22 @@ function Manager() {
       <span>{total} 件登録済み</span></footer>
     {menu && <ContextMenu x={menu.x} y={menu.y} actions={actions(menu)} close={closeMenu} />}
     {panel?.type === 'edit' && <Editor item={panel.item} initialFolder={currentFolder} folders={folders} onClose={closePanel}
-      onDelete={item => setPanel({ type: 'delete', ids: [item.id] })}
+      onDelete={item => act('delete', [item.id])}
       onSave={async input => {
         if (panel.item) await api.updateItem(panel.item.id, input)
         else await api.createItem(input)
         notify('リンクを保存しました。')
       }} />}
     {panel?.type === 'delete' && <Dialog title="リンクを削除" action="削除" onClose={closePanel} onSubmit={async () => {
-      await api.deleteItems(panel.ids); select(new Set()); notify(panel.ids.length + ' 件のリンクを削除しました。')
+      const ids = await checked(panel.ids, panel.query)
+      if (ids.length !== panel.ids.length) { notify('一覧の内容が変わりました。選択を確認してください。'); return }
+      await api.deleteItems(ids); select(new Set()); notify(ids.length + ' 件のリンクを削除しました。')
     }}><p>選択した {panel.ids.length} 件のリンクを削除します。</p></Dialog>}
     {panel?.type === 'move' && <MoveItemsDialog count={panel.ids.length} folders={folders} initial={currentFolder}
       close={closePanel} save={async folderId => {
-        await api.moveItems(panel.ids, folderId); select(new Set()); notify(panel.ids.length + ' 件のリンクを移動しました。')
+        const ids = await checked(panel.ids, panel.query)
+        if (ids.length !== panel.ids.length) { notify('一覧の内容が変わりました。選択を確認してください。'); return }
+        await api.moveItems(ids, folderId); select(new Set()); notify(ids.length + ' 件のリンクを移動しました。')
       }} />}
     {panel?.type === 'folder' && <FolderDialog task={panel.task} folders={folders} close={closePanel}
       save={async (name, parent) => {

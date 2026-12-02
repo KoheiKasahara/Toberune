@@ -102,6 +102,14 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
   }, [])
   useEffect(() => { onCount(count) }, [count, onCount])
   useEffect(() => () => { serial.current++ }, [])
+  useLayoutEffect(() => {
+    const focused = cursor.current?.id
+    if (selection.size && (!focused || selection.has(focused))) return
+    serial.current++
+    cursor.current = null
+    anchor.current = null
+    setActive(undefined)
+  }, [selection])
 
   function activeId(item: Item, group: Group) { return 'item-' + group + '-' + item.id }
   function lookup(group: Group) { return group === 'favorites' ? favorites : results }
@@ -200,10 +208,22 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
     if (!(event.key === 'Enter' || event.key === 'F2' || event.key === 'ContextMenu' ||
       (event.shiftKey && event.key === 'F10'))) return
     event.preventDefault()
+    if (!selection.size || !selectedId) return
     const request = serial.current
-    const index = Math.max(0, Math.min(n - 1, currentIndex))
-    const item = selectedId ? await api.getItem(selectedId) : (await range(current.group, index, 1))[0]
-    if (request !== serial.current || !item) return
+    let item: Item
+    try { item = await api.getItem(selectedId) }
+    catch (error) {
+      if (request === serial.current) {
+        const remaining = new Set(selection)
+        remaining.delete(selectedId)
+        select(remaining)
+        cursor.current = null
+        anchor.current = null
+        setActive(undefined)
+      }
+      throw error
+    }
+    if (request !== serial.current) return
     // A reorder can change the index. A move or unfavorite can remove the
     // selected ID from this view while it still exists in the database.
     if (!queryItems([item], groupQuery(current.group)).total) {

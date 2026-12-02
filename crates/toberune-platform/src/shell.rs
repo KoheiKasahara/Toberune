@@ -220,4 +220,21 @@ mod tests {
         assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 16);
         assert!(shell_icon(r"\\unavailable.invalid\share\document.pdf", ItemKind::Unc).is_none());
     }
+
+    #[test]
+    fn creates_a_real_process_and_reports_a_missing_executable() {
+        // The same signed-in user's Rust test binary is a known benign target.
+        // --list enumerates tests and exits, so the child never runs this test.
+        let executable = std::env::current_exe().unwrap();
+        let args = vec!["--list".to_owned()];
+        let plan = crate::prepare_launch(executable.to_str().unwrap(), ItemKind::App, &args, false).unwrap();
+        assert!(plan.confirmation_required);
+        launch(&plan).expect("Windows should start the test binary with --list");
+
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let missing = std::env::temp_dir().join(format!("toberune-absent-{}-{nonce}.exe", std::process::id()));
+        assert!(!missing.exists());
+        let missing_plan = crate::prepare_launch(missing.to_str().unwrap(), ItemKind::App, &args, false).unwrap();
+        assert!(launch(&missing_plan).is_err(), "Windows must report a missing executable");
+    }
 }
