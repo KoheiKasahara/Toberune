@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, MouseEvent, Ref } from 'react'
 import { api, kindLabels } from '../api'
+import { queryItems } from '../api/model'
 import type { Item, ItemPage, ListQuery, Settings, SortKey } from '../api'
 import { Columns, gridColumns } from './Columns'
 import type { Column, Widths } from './Columns'
@@ -14,7 +15,7 @@ const SECTION = 54
 const PAGE = 96
 const OVERSCAN = 4
 type Group = 'results' | 'favorites'
-type Cursor = { index: number; group: Group }
+type Cursor = { index: number; group: Group; id?: string }
 export type SelectionAction = 'delete' | 'duplicate' | 'move'
 export interface CollectionHandle {
   first(launch?: boolean): void
@@ -130,6 +131,7 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
     const ids = await rangeIds(point.group, start, Math.abs(point.index - from) + 1, request)
     const id = ids[point.index - start]
     if (!id || request !== serial.current) return
+    cursor.current = { ...point, id }
     setActive('item-' + point.group + '-' + id)
     const next = toggle ? new Set(selection) : new Set<string>()
     if (toggle && !extend && next.has(id)) next.delete(id)
@@ -157,8 +159,13 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
   async function keyAction(event: KeyboardEvent<HTMLDivElement>) {
     if (event.nativeEvent.isComposing || (event.target as Element).closest('button,[role=separator]')) return
     const mod = event.ctrlKey || event.metaKey
-    const current = cursor.current ?? { group: 'results' as const, index: -1 }
-    const n = lookup(current.group)?.total ?? 0
+    const current: Cursor = cursor.current ?? { group: 'results', index: -1 }
+    const page = lookup(current.group)
+    const n = page?.total ?? 0
+    const selectedId = current.id && (!selection.size || selection.has(current.id))
+      ? current.id : selection.values().next().value
+    const pageIndex = selectedId ? page?.items.findIndex(item => item.id === selectedId) ?? -1 : -1
+    const currentIndex = page && pageIndex >= 0 ? page.offset + pageIndex : current.index
     if (!n) return
     const pageRows = Math.max(1, Math.floor((size.height - (cards ? 0 : HEADER)) / pitch)) * columns
     const step: Record<string, number> = {
@@ -167,7 +174,7 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
     }
     if (Object.hasOwn(step, event.key) || event.key === 'Home' || event.key === 'End') {
       event.preventDefault()
-      let index = Math.max(0, Math.min(n - 1, current.index < 0 ? 0 : current.index + (step[event.key] ?? 0)))
+      let index = Math.max(0, Math.min(n - 1, currentIndex < 0 ? 0 : currentIndex + (step[event.key] ?? 0)))
       if (event.key === 'Home') index = 0
       if (event.key === 'End') index = n - 1
       const point = { group: current.group, index }
@@ -193,9 +200,21 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
     if (!(event.key === 'Enter' || event.key === 'F2' || event.key === 'ContextMenu' ||
       (event.shiftKey && event.key === 'F10'))) return
     event.preventDefault()
-    const index = Math.max(0, Math.min(n - 1, current.index))
-    const [item] = await range(current.group, index, 1)
-    if (!item) return
+    const request = serial.current
+    const index = Math.max(0, Math.min(n - 1, currentIndex))
+    const item = selectedId ? await api.getItem(selectedId) : (await range(current.group, index, 1))[0]
+    if (request !== serial.current || !item) return
+    // A reorder can change the index. A move or unfavorite can remove the
+    // selected ID from this view while it still exists in the database.
+    if (!queryItems([item], groupQuery(current.group)).total) {
+      const remaining = new Set(selection)
+      remaining.delete(item.id)
+      select(remaining)
+      cursor.current = null
+      anchor.current = null
+      setActive(undefined)
+      return
+    }
     if (event.key === 'Enter') onLaunch(item)
     else if (event.key === 'F2') onEdit(item)
     else {
@@ -209,7 +228,7 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
   function showMenu(item: Item, point: Cursor, event: MouseEvent) {
     event.preventDefault()
     serial.current++
-    cursor.current = point
+    cursor.current = { ...point, id: item.id }
     anchor.current = point
     const ids = selection.has(item.id) ? [...selection] : [item.id]
     if (!selection.has(item.id)) select(new Set(ids))

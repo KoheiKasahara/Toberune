@@ -64,39 +64,16 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: npx playwright install chromium
-      - name: Compare Windows screenshots with the approved HTML
-        env:
-          TOBERUNE_CAPTURE_CANDIDATES: '1'
+      - name: Compare Windows screenshots with reviewed references
         run: npm run test:e2e
-        id: visual
-        continue-on-error: true
-      - name: Collect initial review candidates
-        if: always() && steps.visual.outcome != 'skipped'
-        shell: pwsh
-        run: |
-          $wanted = @('manager-1280x800', 'manager-1600x900', 'search-narrow-1280x800', 'cards-1280x800', 'dark-1280x800', 'edit-1280x800', 'quick-1280x800', 'float-dock')
-          Get-ChildItem test-results -Filter 'metrics-*.json' -Recurse -File | ForEach-Object {
-            $m = Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
-            Write-Output ("{0} reference={1} equalArea={2} actual={3} namePx={4} pixelDifference={5}" -f $_.Name,$m.original.fullRows,$m.approved.fullRows,$m.actual.fullRows,$m.actual.nameWidth,$m.nameBandChangedFraction)
-          }
-          Get-ChildItem test-results -File -Recurse -Filter '*.png' | Where-Object { $_.BaseName -in $wanted } | ForEach-Object {
-            $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
-            Write-Output "TOBERUNE_IMAGE_BEGIN $($_.Name) $($_.Length)"
-            for ($i = 0; $i -lt $encoded.Length; $i += 2800) { Write-Output $encoded.Substring($i, [Math]::Min(2800, $encoded.Length - $i)) }
-            Write-Output TOBERUNE_IMAGE_END
-          }
-      - uses: actions/upload-artifact@v4
-        if: always() && steps.visual.outcome != 'skipped'
+      - name: Save failed visual comparisons
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          name: Toberune-screen-review
-          retention-days: 7
+          name: Toberune-visual-differences
+          retention-days: 3
           if-no-files-found: ignore
-          path: |
-            test-results/**/*.png
-            test-results/**/metrics-*.json
-      - name: Enforce the Windows visual check
-        if: steps.visual.outcome == 'failure'
-        run: exit 1
+          path: test-results/**/*.png
   windows:
     concurrency:
       group: verify-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}

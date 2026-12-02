@@ -8,3 +8,4 @@
 - 機能・操作性を優先し、性能は要件定義の目標に沿って測定する。不要なCI成果物を残さない。
 - ブラウザ開発は `npm run dev`、製品ビルドは `npm run build`。単一 HTML プレビューに限って `VITE_TOBERUNE_MOCK=1` を指定する。デスクトップの起動・アイコン・常駐は Windows で検証する。
 - UI の比較元は `docs/prototypes/Toberune-prototype-compact.html`。基準データと画面サイズを一致させ、完全に見える行数とスクリーンショットを合わせて確認する。
+- Windowsの画面回帰は `docs/screenshots/` のレビュー済み8枚を比較する。基準の変更時は承認HTMLとの同一領域の行数・対象PNG・差分理由をPRに記録する。
