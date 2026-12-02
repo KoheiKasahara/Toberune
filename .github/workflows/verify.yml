@@ -2,7 +2,7 @@ name: Toberune checks
 on:
   pull_request:
   push:
-    branches: [main, feat/windows-link-manager]
+    branches: [main]
   schedule:
     - cron: '20 18 * * *'
   workflow_dispatch:
@@ -47,15 +47,14 @@ jobs:
       - run: cargo test --locked -p toberune-core -p toberune-storage -p toberune-platform
       - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: cargo run --locked --release -p toberune-storage --example performance
-  windows:
+  windows-visual:
     runs-on: windows-latest
-    timeout-minutes: 55
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: dtolnay/rust-toolchain@stable
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: npx playwright install chromium
@@ -89,6 +88,20 @@ jobs:
           path: |
             test-results/**/*.png
             test-results/**/metrics-*.json
+      - name: Enforce the Windows visual check
+        if: steps.visual.outcome == 'failure'
+        run: exit 1
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -105,6 +118,3 @@ jobs:
           name: Toberune-Windows-x64
           retention-days: 7
           path: target/release/toberune.exe
-      - name: Enforce the Windows visual check
-        if: steps.visual.outcome == 'failure'
-        run: exit 1
