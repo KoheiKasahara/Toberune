@@ -2,7 +2,7 @@ name: Toberune checks
 on:
   pull_request:
   push:
-    branches: [main, 'feat/windows-link-manager']
+    branches: [main]
   schedule:
     - cron: '20 18 * * *'
   workflow_dispatch:
@@ -33,16 +33,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p toberune-core -p toberune-storage -p toberune-platform
-      - name: Export initial dependency resolution
-        if: ${{ !cancelled() && hashFiles('Cargo.lock') != '' }}
-        shell: bash
-        run: |
-          echo 'TOBERUNE_LOCK_BEGIN'
-          base64 -w 120 Cargo.lock
-          echo 'TOBERUNE_LOCK_END'
+      - run: cargo test --locked -p toberune-core -p toberune-storage -p toberune-platform
       - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: cargo run --release -p toberune-storage --example performance
+        run: cargo run --locked --release -p toberune-storage --example performance
   windows:
     runs-on: windows-latest
     timeout-minutes: 55
@@ -54,7 +47,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - run: cargo build --release -p toberune --features custom-protocol
-      - run: cargo test --release -p toberune-platform -p toberune
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          shared-key: windows-release
+      - run: cargo build --locked --release -p toberune --features custom-protocol
+      - run: cargo test --locked --release -p toberune-platform -p toberune
       - run: ./tests/performance/windows-smoke.ps1 -Executable target/release/toberune.exe
-      - run: cargo run --release -p toberune-storage --example performance
+      - run: cargo run --locked --release -p toberune-storage --example performance
