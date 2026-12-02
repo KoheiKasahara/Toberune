@@ -2,7 +2,7 @@ name: Toberune checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'feat/windows-link-manager']
   schedule:
     - cron: '20 18 * * *'
   workflow_dispatch:

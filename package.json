@@ -10,7 +10,7 @@
     "dev": "vite --port 1420 --strictPort",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview --port 1420 --strictPort",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc6 --noEmit",
     "lint": "eslint src tests vite.config.ts playwright.config.ts",
     "test": "vitest run",
     "test:e2e": "playwright test"
