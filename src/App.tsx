@@ -223,10 +223,16 @@ function Manager() {
       if (dest.kind === 'row' && ids.includes(dest.id)) return
       let before = dest.kind === 'row' ? dest.id : null
       if (dest.kind === 'row' && dest.after) {
-        const next = await api.list({ ...query, scope: dest.favorites ? 'favorites' : query.scope,
-          offset: dest.index + 1, limit: ids.length + 1 })
         const moving = new Set(ids)
-        before = next.items.find(item => !moving.has(item.id))?.id ?? null
+        let offset = dest.index + 1
+        before = null
+        while (latestQuery.current === query) {
+          const page = await api.list({ ...query, scope: dest.favorites ? 'favorites' : query.scope, offset, limit: 256 })
+          before = page.items.find(item => !moving.has(item.id))?.id ?? null
+          offset += page.items.length
+          if (before || !page.items.length || offset >= page.total) break
+        }
+        if (latestQuery.current !== query) return
       }
       await api.reorderItems(ids, before)
     },

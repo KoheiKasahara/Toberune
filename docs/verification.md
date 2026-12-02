@@ -12,6 +12,8 @@
 | 1600 × 900 | 手元のWindows、承認版初期計測 | 27 | 29 | — | — |
 | 1280 × 800 | Windows Actions、同一Chromium | 22 | 24 | 24 | 537.14 px |
 | 1600 × 900 | Windows Actions、同一Chromium | 27 | 28 | 28 | 720 px |
+| 1280 × 800 | Ubuntu Actions、同一Chromium | 23 | 25 | 25 | 537.14 px |
+| 1600 × 900 | Ubuntu Actions、同一Chromium | 27 | 29 | 29 | 720 px |
 
 Windows Actionsで、React版の行高24px・アイコン16px、表示名・行順・サイドバー幅・基本色が承認版と一致した。先頭20行の表示名と罫線を幅250px・高さ480pxで切り出すと、RGBのいずれかが22階調を超えて異なるピクセルは両サイズとも0%だった。画面全体は別にスクリーンショットで比較する。
 
