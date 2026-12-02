@@ -64,7 +64,7 @@ impl Store {
         let mut indexed_terms = Vec::new();
         for term in normalized.split_whitespace() {
             if term.chars().count() < 3 || term.contains('\0') {
-                predicates.push("instr(search_text, ?) > 0");
+                predicates.push("instr(items.search_text, ?) > 0");
                 values.push(term.to_owned().into());
             } else {
                 // FTS operators, punctuation and quote characters are literal user text.
