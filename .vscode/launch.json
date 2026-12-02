@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Toberune ブラウザモック",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://localhost:1420",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "Toberune Vite"
+    },
+    {
+      "name": "Toberune Windows (Rust)",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": { "args": ["build", "--manifest-path", "src-tauri/Cargo.toml", "--bin", "toberune"] },
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Toberune Vite"
+    }
+  ]
+}

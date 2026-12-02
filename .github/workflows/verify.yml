@@ -1,0 +1,53 @@
+name: Toberune checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '20 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm run lint
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p toberune-core -p toberune-storage -p toberune-platform
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: cargo run --release -p toberune-storage --example performance
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: cargo build --release -p toberune --features custom-protocol
+      - run: cargo test --release -p toberune-platform -p toberune
+      - run: ./tests/performance/windows-smoke.ps1 -Executable target/release/toberune.exe
+      - run: cargo run --release -p toberune-storage --example performance
