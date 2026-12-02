@@ -30,7 +30,7 @@ fn valid_unc(tail: &str) -> bool {
     let mut segments = tail.split(['\\', '/']);
     let server = segments.next().unwrap_or_default();
     let share = segments.next().unwrap_or_default();
-    !server.is_empty() && !share.is_empty() && !matches!(server, "." | ".." | "?")
+    !server.is_empty() && !share.is_empty() && !matches!(server, "." | ".." | "?") && !matches!(share, "." | "..")
 }
 
 fn dropped_path(path: &str) -> bool {
@@ -86,7 +86,8 @@ pub fn prepare_launch(target: &str, declared: ItemKind, args: &[String], directo
     let extension = target.rsplit(['/', '\\']).next().unwrap_or_default().trim_end_matches(['.', ' '])
         .rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
     let executable = file_path(target) && !directory && matches!(extension.as_str(), "exe" | "com");
-    if !args.is_empty() && !(executable && extension == "exe") {
+    let raw_exe = target.get(target.len().saturating_sub(4)..).is_some_and(|suffix| suffix.eq_ignore_ascii_case(".exe"));
+    if !args.is_empty() && !(executable && raw_exe) {
         return Err("起動引数は実行ファイル (.exe) にのみ指定できます。".into());
     }
     let mut resolved = target.to_owned();
@@ -145,5 +146,6 @@ mod tests {
         assert!(validate_drop_batch(&[format!("C:\\{}", "字".repeat(32767))]).is_err());
         assert!(validate_drop_batch(&vec![format!("C:\\{}", "a".repeat(32700)); 33]).is_err());
         assert!(prepare_launch(r"C:\sample.com", ItemKind::App, &["arg".into()], false).is_err());
+        assert!(prepare_launch(r"C:\sample.exe.", ItemKind::App, &["arg".into()], false).is_err());
     }
 }

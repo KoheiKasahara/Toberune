@@ -4,7 +4,7 @@ import { api } from '../api'
 
 export type DragSource = { kind: 'items'; ids: string[] } | { kind: 'folder'; id: string }
 export type DropTarget =
-  | { kind: 'folder'; id: string | null }
+  | { kind: 'folder'; id: string | null; edge?: 'before' | 'after' }
   | { kind: 'row'; id: string; index: number; after: boolean; favorites: boolean }
   | { kind: 'end' }
 
@@ -42,10 +42,20 @@ function sourceAt(target: EventTarget | null, selected: ReadonlySet<string>): Dr
   return id ? { kind: 'items', ids: selected.has(id) ? [...selected] : [id] } : null
 }
 
-function destination(target: EventTarget | null, y: number) {
+function destination(target: EventTarget | null, y: number, source: DragSource | null) {
   const el = element(target)
   const folder = el?.closest<HTMLElement>('[data-dest-folder]')
-  if (folder) return { node: folder, side: 'inside', dest: { kind: 'folder', id: folder.dataset.destFolder || null } as DropTarget }
+  if (folder) {
+    const id = folder.dataset.destFolder || null
+    let edge: 'before' | 'after' | undefined
+    if (id && source?.kind === 'folder') {
+      const rect = folder.getBoundingClientRect()
+      const margin = Math.min(5, rect.height / 4)
+      if (y < rect.top + margin) edge = 'before'
+      else if (y > rect.bottom - margin) edge = 'after'
+    }
+    return { node: folder, side: edge ?? 'inside', dest: { kind: 'folder', id, edge } as DropTarget }
+  }
   const row = el?.closest<HTMLElement>('[data-drag-item]')
   if (row) {
     const rect = row.getBoundingClientRect()
@@ -111,7 +121,7 @@ export function useManagerDrag(options: Options) {
       if (!step) return
       scroller.scrollTop += step
       if (offset === scroller.scrollTop) return
-      mark(destination(document.elementFromPoint(clientX, clientY), clientY))
+      mark(destination(document.elementFromPoint(clientX, clientY), clientY, dragging.current))
       frame = requestAnimationFrame(scrollAtEdge)
     }
     function stop() {
@@ -126,14 +136,14 @@ export function useManagerDrag(options: Options) {
       dragging.current = start.source
       clientX = event.clientX
       clientY = event.clientY
-      mark(destination(document.elementFromPoint(clientX, clientY), clientY))
+      mark(destination(document.elementFromPoint(clientX, clientY), clientY, dragging.current))
       if (!frame) frame = requestAnimationFrame(scrollAtEdge)
       event.preventDefault()
     }
     function release(event: PointerEvent) {
       if (!pointer.current || event.pointerId !== pointer.current.id) return
       const source = dragging.current
-      const hit = destination(document.elementFromPoint(event.clientX, event.clientY), event.clientY)
+      const hit = destination(document.elementFromPoint(event.clientX, event.clientY), event.clientY, source)
       if (source) {
         suppressClick.current = true
         if (hit && !latest.current.blocked)
@@ -170,7 +180,7 @@ export function useManagerDrag(options: Options) {
   function onDragOver(event: DragEvent) {
     event.preventDefault()
     if (latest.current.blocked) { event.dataTransfer.dropEffect = 'none'; return }
-    const hit = destination(event.target, event.clientY)
+    const hit = destination(event.target, event.clientY, dragging.current)
     event.dataTransfer.dropEffect = hit ? (dragging.current ? 'move' : 'copy') : 'none'
     mark(hit)
   }
@@ -178,7 +188,7 @@ export function useManagerDrag(options: Options) {
     event.preventDefault()
     const current = latest.current
     const source = dragging.current
-    const hit = destination(event.target, event.clientY)
+    const hit = destination(event.target, event.clientY, dragging.current)
     end()
     if (current.blocked || !hit) return
     if (source) { void current.internal(source, hit.dest).catch(current.onError); return }

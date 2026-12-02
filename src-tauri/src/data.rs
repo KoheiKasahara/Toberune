@@ -74,8 +74,20 @@ pub async fn rename_folder(app: AppHandle, id: String, name: String) -> NativeRe
     query(app, true, move |s| s.rename_folder(&id, &name)).await
 }
 #[tauri::command]
-pub async fn move_folder(app: AppHandle, id: String, parent_id: Option<String>) -> NativeResult<()> {
-    query(app, true, move |s| s.move_folder(&id, parent_id.as_deref())).await
+pub async fn move_folder(
+    app: AppHandle,
+    id: String,
+    parent_id: Option<String>,
+    before_id: Option<String>,
+    append: Option<bool>,
+) -> NativeResult<()> {
+    query(app, true, move |store| {
+        if before_id.is_some() || append.unwrap_or(false) {
+            store.move_folder_before(&id, parent_id.as_deref(), before_id.as_deref())
+        } else {
+            store.move_folder(&id, parent_id.as_deref())
+        }
+    }).await
 }
 #[tauri::command]
 pub async fn delete_folder(app: AppHandle, id: String) -> NativeResult<()> {

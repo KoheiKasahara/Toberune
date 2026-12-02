@@ -165,13 +165,15 @@ describe('外部からの取り込みとプレビューの復帰', () => {
 
   it('ドロップ全体を先に検証し、不正な URI や相対パスが混在する場合も全件を取り消す', async () => {
     const api = createMockApi(memoryStorage())
-    const valid = ['C:\\資料\\日報.pdf', '\\\\server\\share\\図面', '\\\\?\\D:\\長い名前\\app.exe', 'https://例え.jp/資料']
+    const valid = ['C:\\資料\\日報.pdf', '\\\\server\\share\\図面', '\\\\?\\D:\\長い名前\\app.exe', 'https://例え.jp/資料', 'https://example.test/設計 資料']
     expect((await api.importPaths(valid, null)).map((item) => item.target)).toEqual(valid)
     for (const target of ['relative.exe', 'C:file.txt', '\\\\server', '\\\\.\\device', '\\\\?\\GLOBALROOT\\Device',
-      'ms-settings:display', 'about:blank', 'https:///example.test', 'https://', 'https://site:99999', 'http://x/\u0000']) {
+      '//server/share/図面', 'C:\\bad*name', 'C:\\docs\\file:stream', '\\\\server\\share\\bad|name', '\\\\?\\D:\\a?.txt',
+      '\\\\?\\UNC\\server\\share\\bad<name', 'ms-settings:display', 'about:blank', 'https:///example.test', 'https://', 'https://site:99999', 'http://x/\u0000']) {
       await expect(api.importPaths([valid[0], target], null)).rejects.toThrow()
     }
-    expect((await api.list({ limit: 0 })).total).toBe(62)
+    expect((await api.list({ limit: 0 })).total).toBe(63)
+    expect(() => validateDropTargets([])).toThrow('256')
     expect(() => validateDropTargets(Array<string>(257).fill(valid[0]))).toThrow('256')
     expect(() => validateDropTargets(['C:\\' + '文'.repeat(32765)])).toThrow('上限')
     // Each supplementary character occupies two UTF-16 units.
@@ -236,4 +238,58 @@ describe('外部からの取り込みとプレビューの復帰', () => {
       expect(mockWindowRoute()).toBe('exit')
     },
   )
+})
+
+describe('フォルダの手動順', () => {
+  it('同じ親での順序指定、他の親の兄弟の前への移動、失敗時の巻き戻しを保持する', async () => {
+    const storage = memoryStorage()
+    const api = createMockApi(storage)
+    const parent = await api.createFolder('資料')
+    const otherParent = await api.createFolder('共有')
+    const first = await api.createFolder('A', parent.id)
+    const second = await api.createFolder('B', parent.id)
+    const third = await api.createFolder('C', parent.id)
+    const anchor = await api.createFolder('基準', otherParent.id)
+    const child = await api.createFolder('入れ子', third.id)
+    const row = await api.createItem({ ...note, folderId: third.id })
+    const names = async (parentId: string) => (await api.folders()).filter((entry) => entry.parentId === parentId).map((entry) => entry.name)
+
+    await api.moveFolder(third.id, parent.id, first.id)
+    expect(await names(parent.id)).toEqual(['C', 'A', 'B'])
+    const beforeRetry = await api.folders()
+    await api.moveFolder(third.id, parent.id, first.id)
+    await api.moveFolder(third.id, parent.id)
+    expect(await api.folders()).toEqual(beforeRetry)
+    await api.moveFolder(third.id, parent.id, null)
+    expect(await names(parent.id)).toEqual(['A', 'B', 'C'])
+    const afterAppend = await api.folders()
+    await api.moveFolder(third.id, parent.id, null)
+    expect(await api.folders()).toEqual(afterAppend)
+    await api.moveFolder(third.id, otherParent.id, anchor.id)
+    expect(await names(otherParent.id)).toEqual(['C', '基準'])
+    expect(await names(parent.id)).toEqual(['A', 'B'])
+
+    const stable = await api.folders()
+    await expect(api.moveFolder(third.id, otherParent.id, second.id)).rejects.toThrow()
+    await expect(api.moveFolder(third.id, otherParent.id, third.id)).rejects.toThrow()
+    await expect(api.moveFolder(third.id, parent.id, 'deleted-anchor')).rejects.toThrow()
+    await expect(api.moveFolder(third.id, child.id, null)).rejects.toThrow()
+    expect(await createMockApi(storage).folders()).toEqual(stable)
+    expect((await api.folders()).find((entry) => entry.id === child.id)?.parentId).toBe(third.id)
+    expect((await api.getItem(row.id)).folderId).toBe(third.id)
+  })
+
+  it('従来の親変更と、明示された末尾・直前への配置を IPC で区別する', async () => {
+    const invoke = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('window', { __TAURI__: { core: { invoke } } })
+    const api = createDesktopApi()
+    await api.moveFolder('folder', 'parent')
+    await api.moveFolder('folder', 'parent', null)
+    await api.moveFolder('folder', 'parent', 'sibling')
+    expect(invoke.mock.calls).toEqual([
+      ['move_folder', { id: 'folder', parentId: 'parent' }],
+      ['move_folder', { id: 'folder', parentId: 'parent', beforeId: null, append: true }],
+      ['move_folder', { id: 'folder', parentId: 'parent', beforeId: 'sibling' }],
+    ])
+  })
 })

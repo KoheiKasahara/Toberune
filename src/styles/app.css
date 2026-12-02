@@ -125,6 +125,9 @@ button, input, select, textarea { font: inherit; }
 .folder-row .folder-link { flex: 1; }
 .manager .disclosure { padding: 0 1px; font-size: 11px; }
 .main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; padding: 8px 10px; font-size: 13px; }
+/* In the approved scrolling main panel, rows are clipped at the footer edge.
+   Let the independently scrollable detail list use that same last 8px. */
+.main:has(.tiles.list) { padding-block-end: 0; }
 .tabs { display: flex; gap: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
 .manager .tabs button { border: 0; border-radius: 6px 6px 0 0; background: transparent; }
 .manager .tabs button.active { background: var(--selected); }

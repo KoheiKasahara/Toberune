@@ -15,19 +15,17 @@ export function classifyTarget(value: string, isDirectory = false): ItemKind {
 // Shell registration accepts drive roots and fully qualified network shares.
 // Device namespaces such as \\.\ and \\?\GLOBALROOT are outside this model.
 export function isWindowsPath(value: string): boolean {
-  const path = value.replace(/\//gu, '\\')
-  if (/^[a-z]:\\/iu.test(path)) return true
-  if (!path.startsWith('\\\\')) return false
-  let tail = path.slice(2)
-  if (tail.startsWith('?\\')) {
-    tail = tail.slice(2)
-    if (/^[a-z]:\\/iu.test(tail)) return true
-    if (!/^unc\\/iu.test(tail)) return false
-    tail = tail.slice(4)
-  }
-  const [server, share] = tail.split('\\')
-  return Boolean(server && share && server !== '.' && server !== '..' && share !== '.' && share !== '..' &&
-    !/[<>:"|?*]/u.test(server + share))
+  const verbatim = value.startsWith('\\\\?\\')
+  const plain = verbatim ? value.slice(4) : value
+  const reserved = /[<>"|?*:]/u
+  if (/^[a-z]:[\\/]/iu.test(plain)) return !reserved.test(plain.slice(3))
+
+  let tail: string
+  if (verbatim && /^unc\\/iu.test(plain)) tail = plain.slice(4)
+  else if (!verbatim && plain.startsWith('\\\\')) tail = plain.slice(2)
+  else return false
+  const [server, share] = tail.split(/[\\/]/u)
+  return Boolean(server && share && server !== '.' && server !== '..' && share !== '.' && share !== '..' && !reserved.test(tail))
 }
 export function supportsLaunchArgs(target: string): boolean {
   const trimmed = target.trim()
@@ -35,7 +33,7 @@ export function supportsLaunchArgs(target: string): boolean {
 }
 
 export function validateDropTargets(targets: string[]): string[] {
-  if (targets.length > 256) throw new Error('一度に取り込める対象は 256 件までです。')
+  if (targets.length === 0 || targets.length > 256) throw new Error('一度に取り込める対象は 1～256 件です。')
   let units = 0
   return targets.map((value) => {
     units += value.length
@@ -43,7 +41,7 @@ export function validateDropTargets(targets: string[]): string[] {
     const target = value.trim()
     if (target && !/\p{Cc}/u.test(value)) {
       if (isWindowsPath(target)) return target
-      if (/^https?:\/\/[^/?#\\\s]+(?:[/?#]|$)/iu.test(target) && !/[\\\s]/u.test(target)) {
+      if (/^https?:\/\/[^/?#\\]/iu.test(target) && !target.includes('\\')) {
         try {
           if (new URL(target).hostname) return target
         } catch {

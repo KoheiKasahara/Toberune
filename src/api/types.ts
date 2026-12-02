@@ -81,7 +81,7 @@ export interface LauncherApi {
   reorderItems(ids: string[], beforeId?: string | null): Promise<void>
   createFolder(name: string, parentId?: string | null): Promise<Folder>
   renameFolder(id: string, name: string): Promise<Folder>
-  moveFolder(id: string, parentId: string | null): Promise<void>
+  moveFolder(id: string, parentId: string | null, beforeId?: string | null): Promise<void>
   deleteFolder(id: string): Promise<void>
   launchItem(id: string, confirmed?: boolean, expected?: LaunchTarget): Promise<LaunchResult>
   detectKind(target: string): Promise<ItemKind>

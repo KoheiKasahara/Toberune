@@ -22,6 +22,12 @@ pub(super) fn ensure_folder(conn: &Connection, id: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+enum Placement<'a> {
+    KeepIfSameParent,
+    End,
+    Before(&'a str),
+}
+
 impl Store {
     pub fn folders(&self) -> Result<Vec<Folder>> {
         let sql = "SELECT id, parent_id, name, position FROM folders ORDER BY position, id";
@@ -56,6 +62,20 @@ impl Store {
     }
 
     pub fn move_folder(&mut self, id: &str, parent_id: Option<&str>) -> Result<()> {
+        self.place_folder(id, parent_id, Placement::KeepIfSameParent)
+    }
+
+    /// Insert before a sibling's stable ID, or append when no anchor is given.
+    pub fn move_folder_before(
+        &mut self,
+        id: &str,
+        parent_id: Option<&str>,
+        before_id: Option<&str>,
+    ) -> Result<()> {
+        self.place_folder(id, parent_id, before_id.map_or(Placement::End, Placement::Before))
+    }
+
+    fn place_folder(&mut self, id: &str, parent_id: Option<&str>, placement: Placement<'_>) -> Result<()> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_folder(&tx, Some(id))?;
         ensure_folder(&tx, parent_id)?;
@@ -73,11 +93,39 @@ impl Store {
                 return Err(StoreError::Invalid("自分自身や子孫を親フォルダーにはできません。"));
             }
         }
-        tx.execute(
-            "UPDATE folders SET parent_id = ?, position = (SELECT MAX(position) + 1 FROM folders)
-             WHERE id = ? AND parent_id IS NOT ?",
-            params![parent_id, id, parent_id],
-        )?;
+        match placement {
+            Placement::Before(anchor) => {
+                if anchor == id {
+                    return Err(StoreError::Invalid("移動先には別のフォルダーを指定してください。"));
+                }
+                let (position, previous): (i64, Option<String>) = tx.query_row(
+                    "SELECT a.position, (
+                        SELECT f.id FROM folders f
+                        WHERE f.parent_id IS ?2 AND (f.position, f.id) < (a.position, a.id)
+                        ORDER BY f.position DESC, f.id DESC LIMIT 1
+                     ) FROM folders a WHERE a.id = ?1 AND a.parent_id IS ?2",
+                    params![anchor, parent_id], |r| Ok((r.get(0)?, r.get(1)?)),
+                ).optional()?.ok_or(StoreError::Invalid("指定した位置に移動先のフォルダーがありません。"))?;
+                if previous.as_deref() != Some(id) {
+                    // Folder ranks are global. Leave the anchor and all later ranks in order.
+                    tx.execute("UPDATE folders SET position = position + 1 WHERE position >= ?1 AND id <> ?2",
+                               params![position, id])?;
+                    tx.execute("UPDATE folders SET parent_id = ?1, position = ?2 WHERE id = ?3",
+                               params![parent_id, position, id])?;
+                }
+            }
+            Placement::KeepIfSameParent | Placement::End => {
+                let append = matches!(placement, Placement::End);
+                tx.execute(
+                    "UPDATE folders SET parent_id = ?2, position = (SELECT MAX(position) + 1 FROM folders)
+                     WHERE id = ?1 AND (parent_id IS NOT ?2 OR (?3 AND EXISTS (
+                        SELECT 1 FROM folders f WHERE f.parent_id IS ?2
+                        AND (f.position, f.id) > (folders.position, folders.id)
+                     )))",
+                    params![id, parent_id, append],
+                )?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }

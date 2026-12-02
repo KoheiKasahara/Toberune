@@ -55,7 +55,11 @@ export function createDesktopApi(): LauncherApi {
     reorderItems: (ids, beforeId = null) => command('reorder_items', { ids, beforeId }),
     createFolder: (name, parentId = null) => command('create_folder', { name, parentId }),
     renameFolder: (id, name) => command('rename_folder', { id, name }),
-    moveFolder: (id, parentId) => command('move_folder', { id, parentId }),
+    moveFolder: (id, parentId, beforeId) => {
+      if (beforeId === undefined) return command('move_folder', { id, parentId })
+      if (beforeId === null) return command('move_folder', { id, parentId, beforeId, append: true })
+      return command('move_folder', { id, parentId, beforeId })
+    },
     deleteFolder: (id) => command('delete_folder', { id }),
     launchItem: (id, confirmed = false, expected) => command('launch_item', { id, confirmed, expected: expected ?? null }),
     detectKind: (target) => command('detect_kind', { target }),

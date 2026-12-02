@@ -24,11 +24,13 @@ async function listMetrics(page: Page, rowSelector: string) {
     const header = document.querySelector('.listhead')!.getBoundingClientRect()
     let top = Math.max(0, header.bottom)
     let bottom = window.innerHeight
+    const clipping: { node: string; top: number; bottom: number }[] = []
     for (let el = first.parentElement; el; el = el.parentElement) {
       if (/auto|scroll|hidden|clip/.test(getComputedStyle(el).overflowY)) {
         const start = el.getBoundingClientRect().top + el.clientTop
         top = Math.max(top, start)
         bottom = Math.min(bottom, start + el.clientHeight)
+        clipping.push({ node: el.className || el.tagName, top: start, bottom: start + el.clientHeight })
       }
     }
     const visible = rows.filter((row) => {
@@ -45,8 +47,25 @@ async function listMetrics(page: Page, rowSelector: string) {
       }
       return 'transparent'
     }
+    function geometry(selector: string) {
+      const el = document.querySelector(selector)
+      if (!el) return null
+      const box = el.getBoundingClientRect()
+      const css = getComputedStyle(el)
+      return {
+        top: box.top, bottom: box.bottom, height: box.height,
+        paddingTop: css.paddingTop, paddingBottom: css.paddingBottom,
+        marginTop: css.marginTop, marginBottom: css.marginBottom, overflowY: css.overflowY,
+      }
+    }
+    const sections = ['.app', '.titlebar', '.main', '.tabs', '.toolbar', '.heading', '.listwrap', '.listhead', '.status']
     return {
       top: rect.top,
+      visibleTop: top,
+      visibleBottom: bottom,
+      availableRowPixels: bottom - Math.max(top, rect.top),
+      clipping,
+      layout: Object.fromEntries(sections.map(selector => [selector, geometry(selector)])),
       fullRows: visible.length,
       rowHeights: [...new Set(visible.map(row => row.getBoundingClientRect().height))],
       iconSize: [icon.width, icon.height],
@@ -121,18 +140,23 @@ for (const viewport of viewports) {
     await info.attach('視覚比較', { contentType: 'application/json', body: metrics })
     if (captureCandidates) await writeFile(info.outputPath('metrics-' + size + '.json'), metrics)
 
-    expect(actual.fullRows).toBeGreaterThanOrEqual(approved.fullRows)
-    expect(actual.names.slice(0, approved.fullRows)).toEqual(approved.names)
-    expect(actual.rowHeights).toEqual(approved.rowHeights)
-    expect(actual.rowHeights).toEqual([24])
-    expect(actual.iconSize).toEqual(approved.iconSize)
-    expect(actual.iconSize).toEqual([16, 16])
-    expect(actual.sidebarWidth).toBe(approved.sidebarWidth)
-    expect(actual.nameFontSize).toBe(approved.nameFontSize)
-    expect(actual.palette).toEqual(approved.palette)
-    expect(actual.nameWidth).toBeGreaterThan(actual.targetWidth)
-    expect(actual.nameWidth).toBeGreaterThanOrEqual(Math.floor(approved.nameWidth * 0.95))
-    expect(changed, '承認版と製品の表示名・罫線のピクセル差分').toBeLessThan(0.04)
+    try {
+      expect(actual.fullRows).toBeGreaterThanOrEqual(approved.fullRows)
+      expect(actual.names.slice(0, approved.fullRows)).toEqual(approved.names)
+      expect(actual.rowHeights).toEqual(approved.rowHeights)
+      expect(actual.rowHeights).toEqual([24])
+      expect(actual.iconSize).toEqual(approved.iconSize)
+      expect(actual.iconSize).toEqual([16, 16])
+      expect(actual.sidebarWidth).toBe(approved.sidebarWidth)
+      expect(actual.nameFontSize).toBe(approved.nameFontSize)
+      expect(actual.palette).toEqual(approved.palette)
+      expect(actual.nameWidth).toBeGreaterThan(actual.targetWidth)
+      expect(actual.nameWidth).toBeGreaterThanOrEqual(Math.floor(approved.nameWidth * 0.95))
+      expect(changed, '承認版と製品の表示名・罫線のピクセル差分').toBeLessThan(0.04)
+    } catch (failure) {
+      console.error('Visual comparison ' + size + '\n' + metrics)
+      throw failure
+    }
     if (!captureCandidates) await reviewImage(page, 'manager-' + size)
 
     for (const [screen, selector, width] of [

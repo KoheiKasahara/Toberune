@@ -138,14 +138,27 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       return folder
     }),
     renameFolder: (id, name) => collection.change((state) => Object.assign(byId(state.folders, id), { name: cleanName(name) })),
-    moveFolder: (id, parentId) => collection.change((state) => {
+    moveFolder: (id, parentId, beforeId) => collection.change((state) => {
       const folder = byId(state.folders, id)
       const visited = new Set([id])
       for (let cursor = parentId; cursor !== null; cursor = byId(state.folders, cursor).parentId) {
         if (visited.has(cursor)) throw new Error('自分自身や子孫を親フォルダにはできません。')
         visited.add(cursor)
       }
-      if (folder.parentId !== parentId) {
+      if (typeof beforeId === 'string') {
+        const anchor = byId(state.folders, beforeId)
+        if (anchor.id === id || anchor.parentId !== parentId) {
+          throw new Error('移動先には同じ階層にある別のフォルダを指定してください。')
+        }
+        const position = anchor.position
+        if (folder.parentId === parentId && folder.position < position &&
+            !state.folders.some((entry) => entry.parentId === parentId && entry.position > folder.position && entry.position < position)) return
+        for (const entry of state.folders) if (entry.position >= position) entry.position += 1
+        folder.position = position
+        folder.parentId = parentId
+      } else {
+        const laterSibling = state.folders.some((entry) => entry.parentId === parentId && entry.position > folder.position)
+        if (folder.parentId === parentId && (beforeId === undefined || !laterSibling)) return
         folder.position = nextPosition(state.folders)
         folder.parentId = parentId
       }

@@ -65,3 +65,30 @@ test('子フォルダを作成し、別の親に移してもリンクを開け�
   await expect(itemRow(page, 'GitHub')).toBeVisible()
   await expect(folder(page, '月次資料')).toHaveAttribute('title', '生活 / 月次資料')
 })
+
+test('同じ親のフォルダをドラッグとメニューで並べ替え、再読込後も順序を保持する', async ({ page }) => {
+  await openManager(page)
+  const navigation = page.getByRole('navigation', { name: 'フォルダ', exact: true })
+  const order = () => navigation.locator('.folder-link').evaluateAll(links => links.map(link => link.getAttribute('aria-label')))
+  const initial = ['開発', 'AI・ツール', '個人サイト', '生活']
+  const moved = ['AI・ツール', '開発', '個人サイト', '生活']
+  await expect.poll(order).toEqual(initial)
+
+  const source = folder(page, '開発')
+  const nextRow = navigation.locator('.folder-row').filter({ has: page.getByRole('button', { name: 'AI・ツール', exact: true }) })
+  const bounds = await nextRow.boundingBox()
+  if (!bounds) throw new Error('並べ替え先のフォルダ行が表示されていません。')
+  await source.dragTo(nextRow, { targetPosition: { x: 40, y: Math.floor(bounds.height) - 2 } })
+  await expect.poll(order).toEqual(moved)
+  await expect(source).toHaveAttribute('title', '開発')
+  await page.reload()
+  await expect.poll(order).toEqual(moved)
+  await expect(source).toHaveAttribute('title', '開発')
+
+  await page.getByRole('button', { name: '開発 の操作' }).click()
+  await page.getByRole('menuitem', { name: '上へ移動', exact: true }).focus()
+  await page.keyboard.press('Enter')
+  await expect.poll(order).toEqual(initial)
+  await page.reload()
+  await expect.poll(order).toEqual(initial)
+})

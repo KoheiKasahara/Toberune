@@ -17,6 +17,8 @@ Windows Actionsで、React版の行高24px・アイコン16px、表示名・行�
 
 [承認版 1280×800](screenshots/approved-1280x800.png) · [承認版 1600×900](screenshots/approved-1600x900.png) · [Windowsでの初回比較の実行記録](https://github.com/KoheiKasahara/Toberune/actions/runs/46950433098/job/143709902667)
 
+一覧以外は [列幅を狭めた検索](screenshots/search-narrow-1280x800.png)、[カード](screenshots/cards-1280x800.png)、[編集](screenshots/edit-1280x800.png)、[ダーク](screenshots/dark-1280x800.png)、[高速検索](screenshots/quick-1280x800.png)、[フロート](screenshots/float-dock.png) を確認した。基準に採用した一覧は [1280×800](screenshots/manager-1280x800.png) と [1600×900](screenshots/manager-1600x900.png)。通常のCIは画像の差分を比較し、基準画像を自動更新しない。
+
 ## SQLite 検索
 
 Windows 11（ビルド26300）、AMD64 Family 26 Model 96、Python 3.14.7 / SQLite 3.50.4。0・100・1,000・10,000・100,000 件の固定データを使用し、3回のウォームアップ後に21回計測した。以下は10万件、1ページ最大100件の件数取得・行読み出し・JSON属性復号の時間。画面描画・Tauri IPCは計測範囲外。
@@ -30,6 +32,31 @@ Windows 11（ビルド26300）、AMD64 Family 26 Model 96、Python 3.14.7 / SQLi
 | 日本語2文字 | 26.694 ms | 28.142 ms |
 
 この測定時の論理データベースサイズは97,005,568バイト。実アプリの更新に追随する Rust の計測器は `cargo run --locked --release -p toberune-storage --example performance` で実行できる。
+
+## Windowsでの実行結果
+
+GitHub ActionsのWindows x64ランナーでリリース版を起動した。WebView2を含むプロセスツリーで計測し、トレイ収納後は本体プロセスだけが残った。初回の実測値は以下のとおり。
+
+| 状態 | プロセス（WebView2） | Private Bytes | Working Set | 待機CPU（1コア基準） |
+| --- | ---: | ---: | ---: | ---: |
+| 一覧表示 | 7（6） | 111.6 MiB | 330.9 MiB | 0.75% |
+| トレイ収納 | 1（0） | 5.2 MiB | 32.0 MiB | 0.00% |
+
+プロセス起動からUI Automationが一覧を読めるまで8,340 ms。収納中に2つ目のexeを起動して元のプロセスの一覧を再表示するまで1,097 ms。exeは13,560,832バイト。常駐50 MB・通常200 MBの目標に対し、通常時のWorking Set、起動1秒・復帰200 msは目標超過となった。2つ目のプロセスは復帰後に終了した。
+
+同じランナーでRustのStoreから10万件を検索した。次の値は3回のウォームアップ後に21回測定し、100行の読み出しと件数取得を含む。
+
+| 条件 | 中央値 | p95 |
+| --- | ---: | ---: |
+| 先頭ページ | 5.265 ms | 8.252 ms |
+| 最終ページ | 11.706 ms | 11.999 ms |
+| 1件に一致 | 0.664 ms | 0.743 ms |
+| 全件に一致 | 61.173 ms | 82.366 ms |
+| 日本語2文字 | 42.518 ms | 53.664 ms |
+
+全件一致の中央値と日本語2文字のp95は検索50 msの暫定目標を超えた。これらはDB/API層の測定値。入力から画面の描画完了までの10万件の応答時間は未計測。
+
+[起動・収納・復帰・Rust検索の計測ログ](https://github.com/KoheiKasahara/Toberune/actions/runs/46949810887/job/143707607910)
 
 ## Windows での受入確認
 

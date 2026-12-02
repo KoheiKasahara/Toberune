@@ -243,3 +243,74 @@ fn independent_writers_append_without_colliding_positions() {
     assert_eq!(rows.len(), 40);
     assert!(rows.windows(2).all(|pair| pair[0].position < pair[1].position));
 }
+
+#[test]
+fn folders_reorder_before_siblings_or_append_and_survive_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("order.sqlite");
+    let mut db = Store::open(&path).unwrap();
+    let a = db.create_folder("A", None).unwrap();
+    let b = db.create_folder("B", None).unwrap();
+    let group = db.create_folder("Group", None).unwrap();
+    let first = db.create_folder("First", Some(&group.id)).unwrap();
+    let last = db.create_folder("Last", Some(&group.id)).unwrap();
+    let child = db.create_folder("Child", Some(&b.id)).unwrap();
+
+    let siblings = |db: &Store, parent: Option<&str>| {
+        db.folders().unwrap().into_iter()
+            .filter(|f| f.parent_id.as_deref() == parent)
+            .map(|f| f.name).collect::<Vec<_>>()
+    };
+    db.move_folder_before(&b.id, None, Some(&a.id)).unwrap();
+    assert_eq!(siblings(&db, None), ["B", "A", "Group"]);
+    let ordered = db.folders().unwrap();
+    db.move_folder_before(&b.id, None, Some(&a.id)).unwrap();
+    db.move_folder(&b.id, None).unwrap();
+    assert_eq!(db.folders().unwrap(), ordered);
+
+    db.move_folder_before(&b.id, None, None).unwrap();
+    assert_eq!(siblings(&db, None), ["A", "Group", "B"]);
+    let appended = db.folders().unwrap();
+    db.move_folder_before(&b.id, None, None).unwrap();
+    assert_eq!(db.folders().unwrap(), appended);
+
+    db.move_folder_before(&b.id, Some(&group.id), Some(&last.id)).unwrap();
+    assert_eq!(siblings(&db, Some(&group.id)), ["First", "B", "Last"]);
+    db.move_folder_before(&first.id, Some(&group.id), None).unwrap();
+    drop(db);
+    let reopened = Store::open(path).unwrap();
+    assert_eq!(siblings(&reopened, None), ["A", "Group"]);
+    assert_eq!(siblings(&reopened, Some(&group.id)), ["B", "Last", "First"]);
+    assert_eq!(siblings(&reopened, Some(&b.id)), [child.name]);
+}
+
+#[test]
+fn folder_reorder_rejects_invalid_anchors_and_rolls_back_partial_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stale.sqlite");
+    let mut db = Store::open(&path).unwrap();
+    let anchor = db.create_folder("Anchor", None).unwrap();
+    let other = db.create_folder("Other", None).unwrap();
+    let moving = db.create_folder("Moving", None).unwrap();
+    let child = db.create_folder("Child", Some(&moving.id)).unwrap();
+    let grandchild = db.create_folder("Grandchild", Some(&child.id)).unwrap();
+    let stale = db.create_folder("Stale", None).unwrap();
+    let mut second = Store::open(&path).unwrap();
+    second.move_folder(&stale.id, Some(&other.id)).unwrap();
+    let before = db.folders().unwrap();
+
+    assert!(db.move_folder_before(&moving.id, None, Some(&stale.id)).is_err());
+    assert!(db.move_folder_before(&moving.id, None, Some(&moving.id)).is_err());
+    assert!(db.move_folder_before(&moving.id, None, Some("deleted")).is_err());
+    assert!(db.move_folder_before("deleted", None, Some(&anchor.id)).is_err());
+    assert!(db.move_folder_before(&moving.id, Some(&child.id), Some(&grandchild.id)).is_err());
+    assert_eq!(db.folders().unwrap(), before);
+
+    // Abort the final reparent after the slot-opening UPDATE has succeeded.
+    Connection::open(&path).unwrap().execute_batch(
+        "CREATE TRIGGER fail_move BEFORE UPDATE OF parent_id ON folders
+         WHEN OLD.name = 'Moving' BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
+    ).unwrap();
+    assert!(db.move_folder_before(&moving.id, None, Some(&anchor.id)).is_err());
+    assert_eq!(second.folders().unwrap(), before);
+}

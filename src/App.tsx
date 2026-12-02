@@ -158,7 +158,17 @@ function Manager() {
     currentFolder, selected: selection, blocked, onError,
     async internal(source, dest) {
       if (source.kind === 'folder') {
-        if (dest.kind === 'folder' && dest.id !== source.id) await api.moveFolder(source.id, dest.id)
+        if (dest.kind !== 'folder' || dest.id === source.id) return
+        if (!dest.edge) {
+          await api.moveFolder(source.id, dest.id)
+          return
+        }
+        const target = folders.find(folder => folder.id === dest.id)
+        if (!target) throw new Error('移動先のフォルダが見つかりません。')
+        const siblings = folders.filter(folder => folder.parentId === target.parentId && folder.id !== source.id)
+        const index = siblings.findIndex(folder => folder.id === target.id)
+        const beforeId = dest.edge === 'before' ? target.id : siblings[index + 1]?.id ?? null
+        await api.moveFolder(source.id, target.parentId, beforeId)
         return
       }
       if (dest.kind === 'folder') {
@@ -194,9 +204,16 @@ function Manager() {
   function actions(menu: Menu): MenuAction[] {
     if (menu.type === 'folder') {
       const folder = menu.folder
+      const siblings = folders.filter(entry => entry.parentId === folder.parentId)
+      const index = siblings.findIndex(entry => entry.id === folder.id)
+      function reorder(beforeId: string | null) {
+        void api.moveFolder(folder.id, folder.parentId, beforeId).catch(onError)
+      }
       return [
         { label: '子フォルダを作成', run: () => setPanel({ type: 'folder', task: { type: 'create', parentId: folder.id } }) },
         { label: '名前を変更', run: () => setPanel({ type: 'folder', task: { type: 'rename', folder } }) },
+        { label: '上へ移動', disabled: index <= 0, run: () => reorder(siblings[index - 1].id) },
+        { label: '下へ移動', disabled: index < 0 || index >= siblings.length - 1, run: () => reorder(siblings[index + 2]?.id ?? null) },
         { label: 'フォルダを移動', run: () => setPanel({ type: 'folder', task: { type: 'move', folder } }) },
         { label: '削除', run: () => setPanel({ type: 'folder', task: { type: 'delete', folder } }) },
       ]
