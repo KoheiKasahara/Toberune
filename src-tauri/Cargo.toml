@@ -1,0 +1,23 @@
+[package]
+name = "toberune"
+version = "0.1.0"
+edition = "2021"
+default-run = "toberune"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+toberune-core = { path = "../crates/toberune-core" }
+toberune-storage = { path = "../crates/toberune-storage" }
+toberune-platform = { path = "../crates/toberune-platform" }

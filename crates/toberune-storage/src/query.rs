@@ -1,0 +1,115 @@
+use crate::{Item, ItemInput, ItemPage, ListQuery, Result, Scope, SortKey, Store};
+use rusqlite::types::{Type, Value};
+use rusqlite::{params_from_iter, Connection, OptionalExtension, Row};
+use serde_json::from_str;
+use toberune_core::fold;
+
+pub(super) const COLUMNS: &str = "id, folder_id, name, target, kind, memo, tags, aliases, favorite, position, pinned";
+
+fn decode_error(column: usize, error: serde_json::Error) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
+}
+
+fn read_item(row: &Row<'_>) -> rusqlite::Result<Item> {
+    let kind = serde_json::Value::String(row.get(4)?);
+    Ok(Item {
+        id: row.get(0)?,
+        input: ItemInput {
+            folder_id: row.get(1)?,
+            name: row.get(2)?,
+            target: row.get(3)?,
+            kind: serde_json::from_value(kind).map_err(|e| decode_error(4, e))?,
+            memo: row.get(5)?,
+            tags: from_str(&row.get::<_, String>(6)?).map_err(|e| decode_error(6, e))?,
+            aliases: from_str(&row.get::<_, String>(7)?).map_err(|e| decode_error(7, e))?,
+            favorite: row.get(8)?,
+            pinned: row.get(10)?,
+        },
+        position: row.get(9)?,
+    })
+}
+
+pub(super) fn item_by_id(conn: &Connection, id: &str) -> Result<Item> {
+    let sql = format!("SELECT {COLUMNS} FROM items WHERE id = ?");
+    conn.prepare_cached(&sql)?
+        .query_row([id], read_item)
+        .optional()?
+        .ok_or(crate::StoreError::ItemNotFound)
+}
+
+impl Store {
+    pub fn get_item(&self, id: &str) -> Result<Item> {
+        item_by_id(&self.conn, id)
+    }
+
+    /// Count and page use a single SQLite read snapshot even with another writer.
+    pub fn list(&self, query: &ListQuery) -> Result<ItemPage> {
+        let mut predicates = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        match query.scope {
+            Scope::All => {}
+            Scope::Folder => {
+                predicates.push("folder_id IS ?");
+                values.push(query.folder_id.clone().into());
+            }
+            Scope::Favorites => predicates.push("favorite = 1"),
+            Scope::Pinned => predicates.push("pinned = 1"),
+        }
+        if let Some(kind) = query.kind {
+            predicates.push("kind = ?");
+            values.push(kind.as_str().to_owned().into());
+        }
+
+        let normalized = fold(&query.text);
+        let mut indexed_terms = Vec::new();
+        for term in normalized.split_whitespace() {
+            if term.chars().count() < 3 || term.contains('\0') {
+                predicates.push("instr(search_text, ?) > 0");
+                values.push(term.to_owned().into());
+            } else {
+                // FTS operators, punctuation and quote characters are literal user text.
+                indexed_terms.push(format!("\"{}\"", term.replace('"', "\"\"")));
+            }
+        }
+        let mut count_source = "items";
+        let mut page_source = "items";
+        if !indexed_terms.is_empty() {
+            page_source = "item_search JOIN items ON items.item_rowid = item_search.rowid";
+            // When only the text constrains the query the postings already
+            // contain the exact count. No launcher rows need to be fetched.
+            count_source = if predicates.is_empty() { "item_search" } else { page_source };
+            predicates.push("item_search MATCH ?");
+            values.push(indexed_terms.join(" AND ").into());
+        }
+        let filter = if predicates.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", predicates.join(" AND "))
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        let count_sql = format!("SELECT COUNT(*) FROM {count_source}{filter}");
+        let total: u64 = tx.prepare_cached(&count_sql)?
+            .query_row(params_from_iter(&values), |row| row.get(0))?;
+        let mut items = Vec::new();
+        if query.limit > 0 && u64::from(query.offset) < total {
+            let sort_column = match query.sort {
+                SortKey::Manual => "position",
+                SortKey::Name => "name_key",
+                SortKey::Kind => "kind",
+                SortKey::Target => "target_key",
+                SortKey::Tags => "tags_key",
+            };
+            let direction = if query.descending { "DESC" } else { "ASC" };
+            let sql = format!(
+                "SELECT {COLUMNS} FROM {page_source}{filter} ORDER BY {sort_column} {direction}, id {direction} LIMIT ? OFFSET ?"
+            );
+            values.push(i64::from(query.limit).into());
+            values.push(i64::from(query.offset).into());
+            items = tx.prepare_cached(&sql)?
+                .query_map(params_from_iter(&values), read_item)?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+        tx.commit()?;
+        Ok(ItemPage { items, total })
+    }
+}

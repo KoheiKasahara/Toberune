@@ -1,0 +1,163 @@
+use rusqlite::Connection;
+use toberune_storage::{ItemInput, ItemKind, ListQuery, Scope, SortKey, Store, StoreError};
+
+fn draft(name: &str, folder: Option<&str>) -> ItemInput {
+    ItemInput {
+        name: name.into(),
+        target: format!(r"C:\資料\{name}.txt"),
+        kind: ItemKind::File,
+        folder_id: folder.map(str::to_owned),
+        memo: String::new(),
+        tags: Vec::new(),
+        aliases: Vec::new(),
+        favorite: false,
+        pinned: false,
+    }
+}
+
+fn find(text: &str) -> ListQuery {
+    ListQuery { text: text.into(), ..Default::default() }
+}
+
+#[test]
+fn migrates_on_first_open_and_data_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("データ.sqlite3");
+    let (folder, id) = {
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.list(&ListQuery::default()).unwrap().total, 0);
+        let folder = store.create_folder("仕事", None).unwrap();
+        let item = store.create_item(&draft("初版", Some(&folder.id))).unwrap();
+        (folder, item.id)
+    };
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.folders().unwrap(), [folder.clone()]);
+    let mut input = store.get_item(&id).unwrap().input;
+    assert_eq!(input.folder_id.as_deref(), Some(folder.id.as_str()));
+    input.name = "改訂版".into();
+    input.target = "https://example.test/info".into();
+    input.kind = ItemKind::Web;
+    assert_eq!(store.update_item(&id, &input).unwrap().id, id);
+    assert_eq!(store.list(&find("初版")).unwrap().total, 0);
+    assert_eq!(store.list(&find("改訂版")).unwrap().total, 1);
+    let copy = store.duplicate_items(std::slice::from_ref(&id)).unwrap().remove(0);
+    assert_ne!(copy.id, id);
+    assert_eq!(copy.input.name, "改訂版 のコピー");
+    store.delete_items(&[id, copy.id]).unwrap();
+    assert_eq!(store.list(&find("example")).unwrap().total, 0);
+    drop(store);
+    let conn = Connection::open(path).unwrap();
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 2);
+    assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+}
+
+#[test]
+fn refuses_unknown_schema_and_rolls_back_failed_first_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let future = dir.path().join("future.sqlite");
+    let connection = Connection::open(&future).unwrap();
+    connection.pragma_update(None, "user_version", 99).unwrap();
+    drop(connection);
+    assert!(matches!(Store::open(&future), Err(StoreError::Version(99))));
+    let old = dir.path().join("unversioned.sqlite");
+    let connection = Connection::open(&old).unwrap();
+    connection.execute("CREATE TABLE items (legacy TEXT)", []).unwrap();
+    connection.execute("INSERT INTO items VALUES ('preserved')", []).unwrap();
+    assert!(Store::open(&old).is_err());
+    assert_eq!(connection.query_row("SELECT legacy FROM items", [], |r| r.get::<_, String>(0)).unwrap(), "preserved");
+    let folders_created: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'folders')", [], |r| r.get(0),
+    ).unwrap();
+    assert!(!folders_created);
+}
+
+#[test]
+fn hierarchy_rejects_cycles_and_deleting_a_group_preserves_contents() {
+    let mut db = Store::in_memory().unwrap();
+    let top = db.create_folder("上", None).unwrap();
+    let middle = db.create_folder("中", Some(&top.id)).unwrap();
+    let leaf = db.create_folder("下", Some(&middle.id)).unwrap();
+    let item = db.create_item(&draft("資料", Some(&middle.id))).unwrap();
+    assert!(db.move_folder(&top.id, Some(&leaf.id)).is_err());
+    assert!(db.move_folder(&top.id, Some(&top.id)).is_err());
+    assert!(db.move_folder(&middle.id, Some("missing")).is_err());
+    assert_eq!(db.rename_folder(&middle.id, "  開発  ").unwrap().name, "開発");
+    db.move_folder(&leaf.id, None).unwrap();
+    db.move_folder(&leaf.id, Some(&middle.id)).unwrap();
+    db.delete_folder(&middle.id).unwrap();
+    assert_eq!(db.get_item(&item.id).unwrap().input.folder_id, Some(top.id.clone()));
+    let folders = db.folders().unwrap();
+    assert_eq!(folders.iter().find(|f| f.id == leaf.id).unwrap().parent_id, Some(top.id.clone()));
+    db.delete_folder(&top.id).unwrap();
+    assert_eq!(db.get_item(&item.id).unwrap().input.folder_id, None);
+    assert!(db.folders().unwrap().iter().all(|f| f.parent_id.is_none()));
+}
+
+#[test]
+fn search_combines_unicode_fields_and_treats_pattern_syntax_literally() {
+    let mut db = Store::in_memory().unwrap();
+    let mut input = draft("Ａｐｉ資料", None);
+    input.target = "https://example.test/a_b%20c".into();
+    input.kind = ItemKind::Web;
+    input.tags = vec!["制作".into()];
+    input.memo = "見積もり \"draft\"".into();
+    input.aliases = vec!["ﾄﾍﾞﾙﾈ".into()];
+    input.favorite = true;
+    let id = db.create_item(&input).unwrap().id;
+    db.create_item(&draft("別項目", None)).unwrap();
+    for text in ["api 資料", "制作 トベルネ", "見積もり draft", "a_b%20", "\"draft\"", "%", "_"] {
+        let result = db.list(&find(text)).unwrap();
+        assert_eq!(result.total, 1, "{text}");
+        assert_eq!(result.items[0].id, id);
+    }
+    assert_eq!(db.list(&find("不一致 OR API")).unwrap().total, 0);
+    let query = ListQuery { scope: Scope::Favorites, kind: Some(ItemKind::Web), ..Default::default() };
+    assert_eq!(db.list(&query).unwrap().total, 1);
+    assert_eq!(db.list(&ListQuery { kind: Some(ItemKind::App), ..query }).unwrap().total, 0);
+}
+
+#[test]
+fn paged_order_sorting_and_relative_moves_use_stable_siblings() {
+    let mut db = Store::in_memory().unwrap();
+    let folder = db.create_folder("仕事", None).unwrap();
+    let inputs: Vec<_> = (0..150).map(|i| draft(&format!("{i:03}"), Some(&folder.id))).collect();
+    let data = db.create_items(&inputs).unwrap();
+    let extra = db.create_item(&draft("別フォルダーの項目", None)).unwrap();
+    let page = ListQuery {
+        scope: Scope::Folder, folder_id: Some(folder.id.clone()), limit: 3, offset: 100,
+        ..Default::default()
+    };
+    assert_eq!(db.list(&page).unwrap().items[0].id, data[100].id);
+    let ids = [data[130].id.clone(), extra.id.clone()];
+    db.move_items(&ids, Some(&folder.id), Some(&data[100].id)).unwrap();
+    let result = db.list(&page).unwrap();
+    assert_eq!(result.total, 151);
+    assert_eq!(result.items.iter().map(|i| &i.id).collect::<Vec<_>>(), [&ids[0], &ids[1], &data[100].id]);
+    assert!(db.move_items(&ids, None, Some(&data[100].id)).is_err());
+    db.move_items(&ids, None, None).unwrap();
+    let root = ListQuery { scope: Scope::Folder, sort: SortKey::Name, descending: true, ..Default::default() };
+    let root_page = db.list(&root).unwrap();
+    assert_eq!(root_page.total, 2);
+    assert_eq!(root_page.items[0].id, extra.id);
+    let beyond = db.list(&ListQuery { offset: 300, ..page }).unwrap();
+    assert_eq!(beyond.total, 149);
+    assert!(beyond.items.is_empty());
+}
+
+#[test]
+fn partial_or_stale_batches_roll_back_including_the_order_and_search_index() {
+    let mut db = Store::in_memory().unwrap();
+    let a = db.create_item(&draft("original", None)).unwrap();
+    let b = db.create_item(&draft("second", None)).unwrap();
+    let before = db.list(&ListQuery::default()).unwrap();
+    let inputs = [draft("would be inserted", None), draft("missing folder", Some("absent"))];
+    assert!(db.create_items(&inputs).is_err());
+    let stale = [a.id.clone(), "absent".into()];
+    assert!(db.delete_items(&stale).is_err());
+    assert!(db.duplicate_items(&stale).is_err());
+    assert!(db.move_items(&stale, None, Some(&b.id)).is_err());
+    assert!(db.delete_items(&[a.id.clone(), a.id.clone()]).is_err());
+    assert_eq!(db.list(&ListQuery::default()).unwrap(), before);
+    assert_eq!(db.list(&find("would")).unwrap().total, 0);
+    assert_eq!(db.list(&find("original")).unwrap().total, 1);
+}

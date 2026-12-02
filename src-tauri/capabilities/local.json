@@ -1,0 +1,6 @@
+{
+  "identifier": "local",
+  "description": "Event subscriptions for the four bundled launcher surfaces.",
+  "windows": ["main", "quick", "float", "settings"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
