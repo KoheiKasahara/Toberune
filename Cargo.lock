@@ -3943,6 +3943,8 @@ dependencies = [
  "base64 0.22.1",
  "png 0.17.16",
  "toberune-core",
+ "url",
+ "windows",
  "windows-sys 0.59.0",
 ]
 

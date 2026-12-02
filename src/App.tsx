@@ -1,0 +1,321 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent } from 'react'
+import { api, defaultSettings, kindLabels } from './api'
+import type { Folder, Item, ItemKind, ListQuery, Settings, SortKey } from './api'
+import { showResidentWindow } from './resident'
+import { describeError, LaunchConfirmation, useLaunchItem } from './resident/launch'
+import { Sidebar, sections } from './components/Sidebar'
+import type { Location } from './components/Sidebar'
+import { useManagerDrag } from './components/drag'
+import { ItemCollection } from './components/ItemCollection'
+import type { CollectionHandle, SelectionAction } from './components/ItemCollection'
+import { Dialog } from './components/Dialog'
+import { Editor, FolderDialog, MoveItemsDialog } from './components/Editor'
+import type { FolderTask } from './components/Editor'
+import { ContextMenu } from './components/ContextMenu'
+import type { MenuAction } from './components/ContextMenu'
+
+type Panel = { type: 'edit'; item?: Item } | { type: 'folder'; task: FolderTask } |
+  { type: 'delete' | 'move'; ids: string[] }
+type Menu = ({ type: 'items'; item: Item; ids: string[] } | { type: 'folder'; folder: Folder }) & { x: number; y: number }
+const home: Location = { scope: 'all', folderId: null }
+const sorts: Record<SortKey, string> = { manual: '手動順', name: '名前順', kind: '種別順', target: 'リンク先順', tags: 'タグ順' }
+
+export default function App() {
+  if (api.mode === 'unavailable') return <main className="unavailable">
+    <h1>Toberune</h1><p>この画面はデスクトップアプリで開いてください。</p>
+  </main>
+  return <Manager />
+}
+
+function Manager() {
+  const [folders, setFolders] = useState<Folder[]>([])
+  const [location, setLocation] = useState<Location>(home)
+  const [search, setSearch] = useState('')
+  const [kind, setKind] = useState<ItemKind | ''>('')
+  const [settings, setSettings] = useState<Settings>({ ...defaultSettings })
+  const [revision, setRevision] = useState(0)
+  const [total, setTotal] = useState(0)
+  const [count, setCount] = useState(0)
+  const [selection, select] = useState(new Set<string>())
+  const [panel, setPanel] = useState<Panel | null>(null)
+  const [menu, setMenu] = useState<Menu | null>(null)
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const searchField = useRef<HTMLInputElement>(null)
+  const collection = useRef<CollectionHandle>(null)
+  const writes = useRef(Promise.resolve())
+  const query = useMemo<ListQuery>(() => ({
+    scope: location.scope, folderId: location.folderId, text: search.trim(), kind: kind || null,
+    sort: settings.sort, descending: settings.descending,
+  }), [location, search, kind, settings.sort, settings.descending])
+  const currentFolder = location.scope === 'folder' ? location.folderId : null
+  const currentName = location.scope === 'folder' ? folders.find(f => f.id === location.folderId)?.name ?? 'フォルダ' : sections[location.scope]
+  const notify = useCallback((text: string, error = false) => {
+    clearTimeout(timer.current)
+    setNotice({ text, error })
+    if (!error) timer.current = setTimeout(() => setNotice(null), 3600)
+  }, [])
+  const onError = useCallback((cause: unknown) => notify(describeError(cause), true), [notify])
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const closePanel = useCallback(() => setPanel(null), [])
+  const refresh = useCallback(() => setRevision(value => value + 1), [])
+
+  useEffect(() => {
+    let current = true
+    let latestSettings = 0
+    const removers: (() => void)[] = []
+    function receiveSettings() {
+      const version = ++latestSettings
+      void api.getSettings().then(value => {
+        if (current && version === latestSettings) setSettings(value)
+      }).catch(error => { if (current) onError(error) })
+    }
+    async function listen() {
+      const subscriptions = await Promise.allSettled([
+        api.onChange(refresh), api.onSettingsChange(receiveSettings),
+      ])
+      for (const subscription of subscriptions) {
+        if (subscription.status === 'rejected') { if (current) onError(subscription.reason) }
+        else if (current) removers.push(subscription.value)
+        else subscription.value()
+      }
+      if (current) { receiveSettings(); refresh() }
+    }
+    void listen()
+    return () => { current = false; for (const remove of removers) remove() }
+  }, [refresh, onError])
+  useEffect(() => {
+    let current = true
+    void Promise.all([api.folders(), api.list({ limit: 0 })]).then(([tree, page]) => {
+      if (!current) return
+      setTotal(page.total)
+      setFolders(tree)
+      if (currentFolder && !tree.some(folder => folder.id === currentFolder)) {
+        setLocation(home)
+        select(new Set())
+      }
+    }).catch(cause => { if (current) onError(cause) })
+    return () => { current = false }
+  }, [revision, currentFolder, onError])
+
+  function saveSettings(patch: Partial<Settings>) {
+    const update = writes.current.then(async () => { setSettings(await api.updateSettings(patch)) })
+    writes.current = update.catch(() => {})
+    return update
+  }
+  function applySort(sort: SortKey) {
+    const descending = sort === settings.sort && sort !== 'manual' && !settings.descending
+    select(new Set())
+    void saveSettings({ sort, descending }).catch(onError)
+  }
+  function navigate(next: Location) {
+    setLocation(next)
+    setSearch('')
+    setKind('')
+    select(new Set())
+    closeMenu()
+  }
+  const launch = useLaunchItem(api, {
+    onError,
+    onSuccess: (item, result) => notify(item.name + (result === 'simulated' ? ' を起動（ブラウザモック）' : ' を開きました。')),
+  })
+  const blocked = !!(panel || launch.pending)
+  useEffect(() => {
+    function shortcut(event: globalThis.KeyboardEvent) {
+      if (blocked || document.querySelector('dialog[open],.resident-manager-host[hidden]') || event.isComposing ||
+        event.keyCode === 229 || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+      if (event.key.toLowerCase() === 'f') {
+        event.preventDefault()
+        searchField.current?.focus()
+        searchField.current?.select()
+      }
+      if (event.key.toLowerCase() === 'n') {
+        event.preventDefault()
+        setMenu(null)
+        setPanel({ type: 'edit' })
+      }
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [blocked])
+
+  function toggleFavorite(item: Item) {
+    return api.setFavorite(item.id, !item.favorite)
+  }
+  function act(action: SelectionAction, ids: string[]) {
+    if (!ids.length) return
+    if (action === 'duplicate') {
+      void api.duplicateItems(ids).then(items => {
+        select(new Set(items.map(item => item.id)))
+        notify(items.length + ' 件のリンクを複製しました。')
+      }).catch(onError)
+    } else setPanel({ type: action, ids })
+  }
+  const drag = useManagerDrag({
+    currentFolder, selected: selection, blocked, onError,
+    async internal(source, dest) {
+      if (source.kind === 'folder') {
+        if (dest.kind === 'folder' && dest.id !== source.id) await api.moveFolder(source.id, dest.id)
+        return
+      }
+      if (dest.kind === 'folder') {
+        await api.moveItems(source.ids, dest.id)
+        notify(source.ids.length + ' 件のリンクを移動しました。')
+        return
+      }
+      if (settings.sort !== 'manual' || settings.descending) {
+        notify('手動順を選ぶと並べ替えできます。')
+        return
+      }
+      if (dest.kind === 'row' && source.ids.includes(dest.id)) return
+      let before = dest.kind === 'row' ? dest.id : null
+      if (dest.kind === 'row' && dest.after) {
+        const next = await api.list({ ...query, scope: dest.favorites ? 'favorites' : query.scope,
+          offset: dest.index + 1, limit: source.ids.length + 1 })
+        const moving = new Set(source.ids)
+        before = next.items.find(item => !moving.has(item.id))?.id ?? null
+      }
+      await api.reorderItems(source.ids, before)
+    },
+    async register(inputs, filenamesOnly) {
+      const added = await api.createItems(inputs)
+      notify(added.length + (filenamesOnly ? ' 件をファイル名で登録しました（ブラウザモック）。' : ' 件のリンクを登録しました。'))
+    },
+    async importFiles(paths, folderId) {
+      const added = await api.importPaths(paths, folderId)
+      notify(added.length + ' 件のリンクを登録しました。')
+    },
+  })
+  function folderMenu(folder: Folder, event: MouseEvent) {
+    const bounds = event.currentTarget.getBoundingClientRect()
+    setMenu({ type: 'folder', folder, x: event.clientX || bounds.left, y: event.clientY || bounds.bottom })
+  }
+  function actions(menu: Menu): MenuAction[] {
+    if (menu.type === 'folder') {
+      const folder = menu.folder
+      return [
+        { label: '子フォルダを作成', run: () => setPanel({ type: 'folder', task: { type: 'create', parentId: folder.id } }) },
+        { label: '名前を変更', run: () => setPanel({ type: 'folder', task: { type: 'rename', folder } }) },
+        { label: 'フォルダを移動', run: () => setPanel({ type: 'folder', task: { type: 'move', folder } }) },
+        { label: '削除', run: () => setPanel({ type: 'folder', task: { type: 'delete', folder } }) },
+      ]
+    }
+    const { ids, item } = menu
+    return [
+      ...(ids.length === 1 ? [
+        { label: '起動', run: () => launch.request(item) },
+        { label: '編集', run: () => setPanel({ type: 'edit', item }) },
+        { label: item.favorite ? 'お気に入りを解除' : 'お気に入りに追加', run: () => { void toggleFavorite(item).catch(onError) } },
+        { label: item.pinned ? 'ピン留めを解除' : 'フロートにピン留め', run: () => { void api.setPinned(item.id, !item.pinned).catch(onError) } },
+      ] : []),
+      { label: '複製', run: () => act('duplicate', ids) },
+      { label: 'フォルダへ移動', run: () => act('move', ids) },
+      { label: '削除', run: () => act('delete', ids) },
+    ]
+  }
+  function openResident(mode: Parameters<typeof showResidentWindow>[0]) { void showResidentWindow(mode).catch(onError) }
+  const firstFolder = folders.find(folder => folder.parentId === null)
+  return <div id="app" className="manager app" {...drag}>
+    <header className="titlebar" data-tauri-drag-region="">
+      <span className="logo" data-tauri-drag-region="">L·</span>
+      <strong data-tauri-drag-region="">Toberune</strong>
+      <small data-tauri-drag-region="">LOCAL WORKSPACE</small><div className="spacer" data-tauri-drag-region="" />
+      <button title="設定" aria-label="設定を開く" onClick={() => openResident('settings')}>⚙</button>
+      <button title="最小化" aria-label="最小化" onClick={() => openResident('minimize')}>−</button>
+      <button title="閉じる" aria-label="閉じる" onClick={() => openResident('close')}>×</button>
+    </header>
+    <div className="layout">
+      <Sidebar location={location} folders={folders} navigate={navigate} menu={folderMenu} showWindow={openResident}
+        create={parentId => setPanel({ type: 'folder', task: { type: 'create', parentId } })} />
+      <main className="main">
+        <nav className="tabs" aria-label="クイックアクセス">
+          <button className={location.scope === 'all' ? 'active' : ''} onClick={() => navigate(home)}>ホーム</button>
+          {firstFolder && <button className={currentFolder === firstFolder.id ? 'active' : ''}
+            onClick={() => navigate({ scope: 'folder', folderId: firstFolder.id })}>{firstFolder.name}</button>}
+          <button className={location.scope === 'favorites' ? 'active' : ''} onClick={() => navigate({ scope: 'favorites', folderId: null })}>お気に入り</button>
+        </nav>
+        <div className="toolbar">
+          <input id="search" ref={searchField} type="search" aria-label="リンクを検索" placeholder="⌕ リンクを検索..." value={search}
+            onChange={e => { setSearch(e.target.value); select(new Set()) }}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+              if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); collection.current?.first(e.key === 'Enter') }
+            }} />
+          {(['cards', 'list'] as const).map(view => {
+            const title = view === 'list' ? '一覧' : 'カード'
+            return <button key={view} id={view} title={title} aria-label={title} aria-pressed={view === settings.view}
+              className={view === settings.view ? 'active' : ''}
+              onClick={() => { void saveSettings({ view }).catch(onError) }}>{view === 'list' ? '☰' : '▦'}</button>
+          })}
+          <button className="primary" aria-label="追加" onClick={() => setPanel({ type: 'edit' })}>＋ 追加</button>
+        </div>
+        <div className="heading">
+          <h1 id="heading" title={currentName}>{currentName}</h1><small id="count">{count} 件</small>
+          <div className="spacer" />
+          {selection.size > 0 && <div className="selection-tools">
+            <small>{selection.size} 件選択</small>
+            <button title="複製" onClick={() => act('duplicate', [...selection])}>複製</button>
+            <button title="フォルダへ移動" onClick={() => act('move', [...selection])}>移動</button>
+            <button title="削除" onClick={() => act('delete', [...selection])}>削除</button>
+          </div>}
+          <select aria-label="種別で絞り込み" value={kind}
+            onChange={e => { setKind(e.target.value as ItemKind | ''); select(new Set()) }}>
+            <option value="">すべての種別</option>
+            {Object.entries(kindLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <select id="sort" aria-label="並び順" value={settings.sort + (settings.descending ? '-desc' : '')}
+            onChange={e => {
+              const [sort, direction] = e.target.value.split('-')
+              select(new Set())
+              void saveSettings({ sort: sort as SortKey, descending: direction === 'desc' }).catch(onError)
+            }}>
+            {Object.entries(sorts).flatMap(([value, label]) => [
+              <option key={value} value={value}>{label}</option>,
+              ...(value === 'manual' ? [] : [<option key={value + '-desc'} value={value + '-desc'}>{label}（降順）</option>]),
+            ])}
+          </select>
+        </div>
+        <ItemCollection key={JSON.stringify([query, settings.view])} ref={collection}
+          query={query} revision={revision} selection={selection} select={select} settings={settings} onCount={setCount}
+          onSort={applySort} onResize={(key, width) => saveSettings({ columnWidths: { [key]: width } })}
+          onLaunch={launch.request} onFavorite={item => { void toggleFavorite(item).catch(onError) }}
+          onEdit={item => setPanel({ type: 'edit', item })}
+          onMenu={(item, ids, x, y) => setMenu({ type: 'items', item, ids, x, y })}
+          onAction={act} onError={onError} />
+      </main>
+    </div>
+    <footer className="status"><span>{api.mode === 'desktop' ? '● ローカルモード' : '● ブラウザモック'}</span>
+      <span>{total} 件登録済み</span></footer>
+    {menu && <ContextMenu x={menu.x} y={menu.y} actions={actions(menu)} close={closeMenu} />}
+    {panel?.type === 'edit' && <Editor item={panel.item} initialFolder={currentFolder} folders={folders} onClose={closePanel}
+      onDelete={item => setPanel({ type: 'delete', ids: [item.id] })}
+      onSave={async input => {
+        if (panel.item) await api.updateItem(panel.item.id, input)
+        else await api.createItem(input)
+        notify('リンクを保存しました。')
+      }} />}
+    {panel?.type === 'delete' && <Dialog title="リンクを削除" action="削除" onClose={closePanel} onSubmit={async () => {
+      await api.deleteItems(panel.ids); select(new Set()); notify(panel.ids.length + ' 件のリンクを削除しました。')
+    }}><p>選択した {panel.ids.length} 件のリンクを削除します。</p></Dialog>}
+    {panel?.type === 'move' && <MoveItemsDialog count={panel.ids.length} folders={folders} initial={currentFolder}
+      close={closePanel} save={async folderId => {
+        await api.moveItems(panel.ids, folderId); select(new Set()); notify(panel.ids.length + ' 件のリンクを移動しました。')
+      }} />}
+    {panel?.type === 'folder' && <FolderDialog task={panel.task} folders={folders} close={closePanel}
+      save={async (name, parent) => {
+        const task = panel.task
+        switch (task.type) {
+          case 'create': await api.createFolder(name, parent); break
+          case 'rename': await api.renameFolder(task.folder.id, name); break
+          case 'move': await api.moveFolder(task.folder.id, parent); break
+          case 'delete': await api.deleteFolder(task.folder.id); break
+        }
+      }} />}
+    <LaunchConfirmation launch={launch} />
+    {notice && <div className={'manager-toast' + (notice.error ? ' error' : '')} role={notice.error ? 'alert' : 'status'}>
+      <span>{notice.text}</span><button aria-label="通知を閉じる" onClick={() => setNotice(null)}>×</button>
+    </div>}
+  </div>
+}

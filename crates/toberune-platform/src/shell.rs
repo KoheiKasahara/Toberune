@@ -9,7 +9,7 @@ use windows::{
 };
 use windows_sys::Win32::{
     Graphics::Gdi::*,
-    Storage::FileSystem::{GetDriveTypeW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
+    Storage::FileSystem::{GetDriveTypeW, GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_OFFLINE, INVALID_FILE_ATTRIBUTES},
     System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
     UI::{
         Shell::{ExtractIconExW, SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES},
@@ -64,7 +64,23 @@ fn local_disk_path(path: &str) -> bool {
     let path = path.strip_prefix(r"\\?\").unwrap_or(path);
     if !disk_path(path) { return false; }
     let root = wide(&format!("{}:\\", &path[..1]));
-    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6)
+    if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6) { return false; }
+    // Check each ancestor before looking below it. A fixed drive may contain
+    // links to network shares, mounted volumes or online-only placeholders.
+    let mut prefix = std::path::PathBuf::new();
+    for part in Path::new(path).components() {
+        prefix.push(part.as_os_str());
+        if matches!(part, std::path::Component::Normal(_)) {
+            let name: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(prefix.as_os_str()).chain(Some(0)).collect();
+            let attributes = unsafe { GetFileAttributesW(name.as_ptr()) };
+            if attributes == INVALID_FILE_ATTRIBUTES || attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE) != 0 { return false; }
+        }
+    }
+    true
+}
+
+pub fn is_local_directory(path: &str) -> bool {
+    local_disk_path(path) && Path::new(path).is_dir()
 }
 
 fn from_buffer(buf: &[u16]) -> Option<String> {

@@ -1,0 +1,101 @@
+import { kindLabels } from './types'
+import type { Item, ItemInput, ItemKind, ItemPage, ListQuery, SortKey } from './types'
+
+export function classifyTarget(value: string, isDirectory = false): ItemKind {
+  const target = value.trim().toLowerCase()
+  if (/^https?:\/\//u.test(target)) return 'web'
+  if (target.startsWith('\\\\?\\unc\\') || (target.startsWith('\\\\') && !target.startsWith('\\\\?\\'))) return 'unc'
+  if (/^[a-z][a-z\d+.-]+:/u.test(target)) return 'uri'
+  if (isDirectory || /[/\\]$/u.test(target)) return 'folder'
+  if (/\.(exe|com)$/u.test(target)) return 'app'
+  if (/\.(lnk|url)$/u.test(target)) return 'shortcut'
+  if (/\.(bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|py|sh)$/u.test(target)) return 'script'
+  return 'file'
+}
+export function inputFromTarget(value: string, folderId: string | null = null, isDirectory = false): ItemInput {
+  const target = value.trim()
+  const kind = classifyTarget(target, isDirectory)
+  const leaf = target.replace(/[/\\]+$/u, '').split(/[/\\]/u).pop()
+  const name = kind === 'web' || kind === 'uri' ? target : leaf || target
+  return { name, target, kind, folderId }
+}
+function fold(value: string): string {
+  return Array.from(value.normalize('NFKC'), (letter) => letter.toLowerCase()).join('')
+}
+export function cleanName(value: string): string {
+  const name = value.trim()
+  if (!name || /\p{Cc}/u.test(name)) throw new Error('名前を入力してください。制御文字は使用できません。')
+  return name
+}
+function cleanLabels(labels: string[] = []): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const label of labels) {
+    const trimmed = label.trim()
+    if (/\p{Cc}/u.test(trimmed)) throw new Error('タグと別名に制御文字は使用できません。')
+    const key = fold(trimmed)
+    if (trimmed && !seen.has(key)) {
+      seen.add(key)
+      result.push(trimmed)
+    }
+  }
+  return result
+}
+export function cleanInput(input: ItemInput): Required<ItemInput> {
+  const target = input.target.trim()
+  if (!target || /\p{Cc}/u.test(target)) throw new Error('対象を入力してください。制御文字は使用できません。')
+  const memo = input.memo ?? ''
+  if (memo.includes('\0')) throw new Error('メモに NUL 文字は使用できません。')
+  const args = input.args ?? []
+  if (args.some((arg) => arg.includes('\0'))) throw new Error('引数に NUL 文字は使用できません。')
+  if (!Object.prototype.hasOwnProperty.call(kindLabels, input.kind)) throw new Error('種類が無効です。')
+  return {
+    name: cleanName(input.name), target, kind: input.kind, folderId: input.folderId ?? null, memo,
+    tags: cleanLabels(input.tags), aliases: cleanLabels(input.aliases), favorite: input.favorite ?? false,
+    pinned: input.pinned ?? false, args: [...args],
+  }
+}
+function sortValue(item: Item, key: SortKey): string | number {
+  switch (key) {
+    case 'manual': return item.position
+    case 'tags': return fold(item.tags.join('\u001f'))
+    case 'kind': return item.kind
+    default: return fold(item[key])
+  }
+}
+// SQLite's UTF-8 binary collation follows Unicode scalar order.
+function compareText(left: string, right: string): number {
+  if (left === right) return 0
+  let i = 0
+  while (i < left.length && i < right.length) {
+    const a = left.codePointAt(i)!
+    const b = right.codePointAt(i)!
+    if (a !== b) return a - b
+    i += a > 0xffff ? 2 : 1
+  }
+  return left.length - right.length
+}
+export function queryItems(items: Item[], query: ListQuery = {}): ItemPage {
+  const { offset = 0, limit = 100, sort = 'manual' } = query
+  if (![offset, limit].every((n) => Number.isInteger(n) && n >= 0 && n <= 0xffff_ffff)) {
+    throw new Error('表示範囲が無効です。')
+  }
+  const terms = fold(query.text ?? '').split(/\s+/u).filter(Boolean)
+  const matches = items.filter((item) => {
+    if (query.scope === 'folder' && item.folderId !== (query.folderId ?? null)) return false
+    if (query.scope === 'favorites' && !item.favorite) return false
+    if (query.scope === 'pinned' && !item.pinned) return false
+    if (query.kind && item.kind !== query.kind) return false
+    if (!terms.length) return true
+    const searchable = fold([item.name, item.target, item.memo, ...item.tags, ...item.aliases].join('\u001f'))
+    return terms.every((term) => searchable.includes(term))
+  })
+  const direction = query.descending ? -1 : 1
+  const ranked = matches.map((item) => ({ item, key: sortValue(item, sort) }))
+  ranked.sort((a, b) => {
+    const order = typeof a.key === 'number' && typeof b.key === 'number'
+      ? a.key - b.key : compareText(String(a.key), String(b.key))
+    return direction * (order || compareText(a.item.id, b.item.id))
+  })
+  return { items: ranked.slice(offset, offset + limit).map(({ item }) => item), total: matches.length }
+}
