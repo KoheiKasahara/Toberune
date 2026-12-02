@@ -15,8 +15,17 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(pathToFileURL(resolve('artifacts/Toberune-preview.html')).href);
   await expect(page.getByText('GitHub', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: '追加', exact: true }).click();
+  const form = page.getByRole('dialog');
+  const name = 'オフラインで保存したリンク';
+  await form.getByLabel('表示名', { exact: true }).fill(name);
+  await form.getByLabel('URL / ファイルパス', { exact: true }).fill('https://example.invalid/offline');
+  await form.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(form).toBeHidden();
   await page.reload();
-  await expect(page.getByText('GitHub', { exact: true }).first()).toBeVisible();
+  await page.getByRole('searchbox', { name: 'リンクを検索' }).fill(name);
+  await expect(page.locator('.listwrap [data-id]')).toHaveCount(1);
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
   expect(external).toEqual([]);
 } finally {

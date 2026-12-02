@@ -7,6 +7,56 @@ using System.Runtime.InteropServices;
 public static class ToberuneSmokeWindow {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, UIntPtr w, IntPtr l);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll", SetLastError=true)] private static extern uint SendInput(uint count, [In] Input[] keys, int size);
+
+    // INPUT's union is sized for MOUSEINPUT even when sending KEYBDINPUT.
+    [StructLayout(LayoutKind.Sequential)] private struct Mouse {
+        public int x, y; public uint data, flags, time; public UIntPtr extra;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct Keyboard {
+        public ushort key, scan; public uint flags, time; public UIntPtr extra;
+    }
+    [StructLayout(LayoutKind.Explicit)] private struct Payload {
+        [FieldOffset(0)] public Mouse mouse;
+        [FieldOffset(0)] public Keyboard keyboard;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct Input { public uint type; public Payload payload; }
+
+    public static bool IsOwnedForeground(IntPtr window, uint pid) {
+        uint owner;
+        return window != IntPtr.Zero && GetWindowThreadProcessId(window, out owner) != 0 &&
+            owner == pid && IsWindowVisible(window) && GetForegroundWindow() == window;
+    }
+
+    public static void ActivateOwned(IntPtr window, uint pid) {
+        uint owner;
+        if (window != IntPtr.Zero && GetWindowThreadProcessId(window, out owner) != 0 &&
+            owner == pid && IsWindowVisible(window)) SetForegroundWindow(window);
+    }
+
+    private static Input Key(ushort key, bool release) {
+        return new Input { type = 1, payload = new Payload {
+            keyboard = new Keyboard { key = key, flags = release ? 2u : 0u }
+        }};
+    }
+
+    public static void SendChecked(IntPtr window, uint pid, bool escape) {
+        var keys = escape ? new[] { Key(0x1b, false), Key(0x1b, true) } :
+            new[] { Key(0x11, false), Key(0x12, false), Key(0x20, false),
+                    Key(0x20, true), Key(0x12, true), Key(0x11, true) };
+        foreach (int key in new[] { 0x10, 0x11, 0x12, 0x5b, 0x5c, 0x20, 0x1b }) {
+            if (GetAsyncKeyState(key) < 0) throw new InvalidOperationException("A test key is already held. Input cancelled.");
+        }
+        if (!IsOwnedForeground(window, pid)) throw new InvalidOperationException("The test-owned window lost focus. Input cancelled.");
+        // One batch keeps modifier presses and releases together.
+        uint count = SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(Input)));
+        if (count != keys.Length) throw new InvalidOperationException("SendInput inserted " + count + "/" + keys.Length +
+            " keyboard events (Win32 " + Marshal.GetLastWin32Error() + ").");
+    }
 }
 '@
 
@@ -68,6 +118,58 @@ function Measure-Resources($App, $Label) {
     } | ConvertTo-Json -Compress
 }
 
+function Test-GlobalQuickSearch($App, [IntPtr]$MainWindow) {
+    # SendInput uses the interactive desktop. Run this part only on an isolated hosted Windows runner.
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        Write-Output 'globalHotkey=skipped (requires a disposable GitHub-hosted Windows runner)'
+        return
+    }
+
+    $focusTimer = [Diagnostics.Stopwatch]::StartNew()
+    [ToberuneSmokeWindow]::ActivateOwned($MainWindow, $App.Id)
+    while (-not [ToberuneSmokeWindow]::IsOwnedForeground($MainWindow, $App.Id)) {
+        if ($App.HasExited) { throw 'The first instance exited before the global shortcut test.' }
+        if ($focusTimer.Elapsed.TotalSeconds -ge 10) { throw 'Restored Toberune did not acquire the foreground within 10 seconds. No shortcut sent.' }
+        Start-Sleep -Milliseconds 50
+    }
+    [ToberuneSmokeWindow]::SendChecked($MainWindow, $App.Id, $false)
+
+    $title = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, '高速検索 — Toberune')
+    $owner = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$App.Id)
+    $ownedWindow = [Windows.Automation.AndCondition]::new($title, $owner)
+    $fieldName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'リンクを検索')
+    $root = [Windows.Automation.AutomationElement]::RootElement
+    $quickHandle = [IntPtr]::Zero
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($App.HasExited) { throw 'Toberune exited after Ctrl+Alt+Space.' }
+        try {
+            $quick = $root.FindFirst([Windows.Automation.TreeScope]::Children, $ownedWindow)
+            if ($quick) {
+                $field = $quick.FindFirst([Windows.Automation.TreeScope]::Descendants, $fieldName)
+                if ($field -and $field.Current.IsEnabled -and -not $field.Current.IsOffscreen -and
+                    $field.Current.ControlType -in @([Windows.Automation.ControlType]::Edit, [Windows.Automation.ControlType]::ComboBox)) {
+                    $quickHandle = [IntPtr]$quick.Current.NativeWindowHandle
+                    if ([ToberuneSmokeWindow]::IsOwnedForeground($quickHandle, $App.Id)) { break }
+                }
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] {}
+        Start-Sleep -Milliseconds 50
+    } while ($timer.Elapsed.TotalSeconds -lt 20)
+    if (-not [ToberuneSmokeWindow]::IsOwnedForeground($quickHandle, $App.Id)) {
+        throw 'Ctrl+Alt+Space did not expose a visible search input in the foreground Toberune quick window within 20 seconds. Esc was not sent.'
+    }
+    [ToberuneSmokeWindow]::SendChecked($quickHandle, $App.Id, $true)
+    $timer.Restart()
+    while ([ToberuneSmokeWindow]::IsWindowVisible($quickHandle)) {
+        if ($App.HasExited) { throw 'Esc terminated Toberune instead of dismissing quick search.' }
+        if ($timer.Elapsed.TotalSeconds -ge 10) { throw 'The Toberune quick-search window remained visible 10 seconds after Esc.' }
+        Start-Sleep -Milliseconds 50
+    }
+    if ($App.HasExited) { throw 'Toberune exited while closing quick search.' }
+    Write-Output 'globalHotkey=Ctrl+Alt+Space quickSearchInput=visible escape=closed'
+}
+
 $watch = [Diagnostics.Stopwatch]::StartNew()
 $app = Start-Process -FilePath $exePath -PassThru
 try {
@@ -89,13 +191,14 @@ try {
     $watch.Restart()
     $second = Start-Process -FilePath $exePath -PassThru
     try {
-        [void](Wait-ForList $app)
+        $restored = Wait-ForList $app
         Write-Output "secondInstanceToListMs=$($watch.ElapsedMilliseconds)"
         if (-not $second.WaitForExit(10000)) { throw 'The second instance stayed resident.' }
     } finally {
         if (-not $second.HasExited) { $second.Kill() }
         $second.Dispose()
     }
+    Test-GlobalQuickSearch $app $restored
 } finally {
     if (-not $app.HasExited) { $app.Kill() }
     $app.Dispose()

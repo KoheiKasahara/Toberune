@@ -243,6 +243,9 @@ button, input, select, textarea { font: inherit; }
 .manager-dialog :is(input, select, textarea) { width: 100%; font-size: 13px; }
 .manager-dialog textarea { resize: vertical; }
 .manager-dialog details > summary { color: var(--muted); cursor: pointer; font-size: 12px; }
+.argument-field { display: flex; align-items: end; gap: 8px; margin: 5px 0; }
+.text-field { display: grid; gap: 3px; min-width: 0; }
+.argument-field .text-field { flex: 1; }
 .field-pair { display: grid; grid-template-columns: 1fr 1.5fr; gap: 9px; }
 .check-fields, .actions { display: flex; align-items: center; gap: 10px; }
 .check-fields label { flex-direction: row; align-items: center; }

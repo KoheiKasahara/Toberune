@@ -20,6 +20,7 @@ pub struct AppState {
     pub shortcut: Mutex<Option<Shortcut>>,
     pub update_gate: Mutex<()>,
     pub window_gate: Mutex<()>,
+    pub main_editing: AtomicBool,
     pub notice: Mutex<Option<String>>,
     pub confirmations: Mutex<HashMap<String,data::Confirmation>>,
     pub icons: Mutex<data::IconCache>,
@@ -39,7 +40,7 @@ fn setup(app: &AppHandle) -> Result<(),Box<dyn std::error::Error>> {
     let (tx,rx) = mpsc::channel();
     app.manage(AppState {
         store:Mutex::new(store),prefs:Mutex::new(prefs.clone()),shortcut:Mutex::default(),
-        update_gate:Mutex::default(),window_gate:Mutex::default(),notice:Mutex::default(),
+        update_gate:Mutex::default(),window_gate:Mutex::default(),main_editing:AtomicBool::new(false),notice:Mutex::default(),
         confirmations:Mutex::default(),icons:Mutex::default(),icon_worker:tokio::sync::Semaphore::new(1),geometry_events:tx,
     });
     tray::create(app)?;
@@ -87,7 +88,7 @@ pub fn run() -> tauri::Result<()> {
             data::set_pinned,data::set_favorite,data::duplicate_items,data::delete_items,data::move_items,data::reorder_items,
             data::detect_kind,data::create_folder,data::rename_folder,data::move_folder,data::delete_folder,data::import_paths,data::launch_item,data::item_icon,
             settings::get_settings,settings::update_settings,settings::get_startup_notice,windows::show_window,windows::hide_window,
-            windows::set_float_expanded,windows::start_float_drag,windows::minimize_main,windows::exit_app,
+            windows::set_float_expanded,windows::start_float_drag,windows::set_main_editing,windows::minimize_main,windows::exit_app,
         ])
         .build(tauri::generate_context!())?;
     app.run(|_,event| {

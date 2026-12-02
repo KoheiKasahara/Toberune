@@ -101,18 +101,19 @@ pub fn get_settings(app: AppHandle) -> NativeResult<Settings> {
     Ok(locked(&app.state::<AppState>().prefs)?.clone())
 }
 #[tauri::command]
-pub async fn update_settings(app: AppHandle, patch: Map<String, Value>) -> NativeResult<Settings> {
-    blocking(move || apply(&app, patch)).await
+pub async fn update_settings(app: AppHandle, window: tauri::WebviewWindow, patch: Map<String, Value>) -> NativeResult<Settings> {
+    let explicit_save = window.label() == "settings";
+    blocking(move || apply(&app, patch, explicit_save)).await
 }
 
-fn apply(app: &AppHandle, patch: Map<String, Value>) -> NativeResult<Settings> {
+fn apply(app: &AppHandle, patch: Map<String, Value>, explicit_save: bool) -> NativeResult<Settings> {
     let state = app.state::<AppState>();
     // Serialize concurrent updates without holding the database while a plugin
     // dispatches to the window thread.
     let _update = locked(&state.update_gate)?;
     let old = locked(&state.prefs)?.clone();
     let old_key = *locked(&state.shortcut)?;
-    let hotkey_requested = patch.contains_key("hotkey") || patch.is_empty() && old_key.is_none();
+    let hotkey_requested = patch.contains_key("hotkey") || explicit_save && old_key.is_none();
     let auto_requested = patch.contains_key("autostart");
     let next = old.with_patch(patch)?;
     let next_key = next.hotkey.parse::<Shortcut>().map_err(failure)?;

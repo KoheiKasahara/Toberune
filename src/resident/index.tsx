@@ -5,7 +5,7 @@ import type { Settings, Unsubscribe, WindowKind } from '../api'
 import { FloatWindow } from './FloatWindow'
 import { matchesAccelerator } from './hotkey'
 import { describeError } from './launch'
-import { noticeEvent, showNotice, showResidentWindow } from './navigation'
+import { closeResidentWindow, noticeEvent, showNotice, showResidentWindow } from './navigation'
 import type { ResidentNotice } from './navigation'
 import { QuickSearch } from './QuickSearch'
 import { SettingsWindow } from './SettingsWindow'
@@ -43,13 +43,14 @@ function BrowserTray({ exited, settings }: { exited: boolean; settings: Settings
 export function ResidentRoot({ children }: { children: ReactNode }) {
   const [route, setRoute] = useState(currentRoute)
   const [mainVisited, setMainVisited] = useState(route === 'main')
+  const [settingsOpen, setSettingsOpen] = useState(route === 'settings')
   const [settings, setSettings] = useState<Settings | null>(null)
   const [settingsError, setSettingsError] = useState('')
   const [retry, setRetry] = useState(0)
   const [revision, setRevision] = useState(0)
   const [showEpoch, setShowEpoch] = useState(0)
   const [notice, setNotice] = useState<ResidentNotice | null>(null)
-  const savedFocus = useRef<HTMLElement | null>(null)
+  const savedFocus = useRef<Partial<Record<'main' | 'settings', HTMLElement>>>({})
   const settingsRequest = useRef(0)
   const previousRoute = useRef(route)
   const activeSettings = settings ?? defaultSettings
@@ -57,11 +58,15 @@ export function ResidentRoot({ children }: { children: ReactNode }) {
   useEffect(() => {
     function navigate() {
       const next = currentRoute()
-      if (previousRoute.current === 'main' && next !== 'main' && document.activeElement instanceof HTMLElement) {
-        savedFocus.current = document.activeElement
+      const previous = previousRoute.current
+      if (next !== previous && (previous === 'main' || previous === 'settings') &&
+          document.activeElement instanceof HTMLElement) {
+        savedFocus.current[previous] = document.activeElement
       }
       previousRoute.current = next
       if (next === 'main') setMainVisited(true)
+      if (next === 'settings') setSettingsOpen(true)
+      if (next === 'tray' || next === 'exit') setSettingsOpen(false)
       if (next === 'exit') setMainVisited(false)
       setRoute(next)
     }
@@ -102,7 +107,7 @@ export function ResidentRoot({ children }: { children: ReactNode }) {
     void attach(api.onChange(() => { if (live) setRevision(value => value + 1) }))
     void attach(api.onWindowShown(kind => {
       if (live && kind === currentRoute()) {
-        setShowEpoch(value => value + 1)
+        if (kind !== 'settings') setShowEpoch(value => value + 1)
         void refreshSettings()
       }
     }))
@@ -117,10 +122,10 @@ export function ResidentRoot({ children }: { children: ReactNode }) {
     document.documentElement.dataset.theme = activeSettings.theme
   }, [activeSettings.theme])
   useLayoutEffect(() => {
-    if (route === 'main' && savedFocus.current?.isConnected) {
-      savedFocus.current.focus()
-      savedFocus.current = null
-    }
+    if (route !== 'main' && route !== 'settings') return
+    const element = savedFocus.current[route]
+    if (element?.isConnected) element.focus()
+    delete savedFocus.current[route]
   }, [route])
   useEffect(() => {
     if (!notice || notice.error) return
@@ -142,15 +147,25 @@ export function ResidentRoot({ children }: { children: ReactNode }) {
     return () => document.removeEventListener('keydown', shortcut)
   }, [route, activeSettings.hotkey])
 
-  // Preserve the management screen's selection and scroll position in the browser preview.
+  async function dismissSettings() {
+    await closeResidentWindow('settings')
+    if (api.mode === 'mock' && currentRoute() !== 'settings') setSettingsOpen(false)
+  }
+
+  // The browser previews independent native windows in the same tab.
   const showManager = route === 'main' || (api.mode === 'mock' && mainVisited)
+  const showSettings = route === 'settings' || (api.mode === 'mock' && settingsOpen)
   return <>
     {showManager && <div className="resident-manager-host" hidden={route !== 'main'}>{children}</div>}
-    {route !== 'main' && <div className="resident-host" data-window={route} data-runtime={api.mode}>
-      {route === 'settings' && (settings ? <SettingsWindow key={showEpoch} settings={settings} onSaved={next => {
-        settingsRequest.current++
-        setSettings(next)
-      }} /> : <div role="status">設定を読み込み中…</div>)}
+    {showSettings && <div hidden={route !== 'settings'}>
+      <div className="resident-host" data-window="settings" data-runtime={api.mode}>
+        {settings ? <SettingsWindow settings={settings} onClose={dismissSettings} onSaved={next => {
+          settingsRequest.current++
+          setSettings(next)
+        }} /> : <div role="status">設定を読み込み中…</div>}
+      </div>
+    </div>}
+    {route !== 'main' && route !== 'settings' && <div className="resident-host" data-window={route} data-runtime={api.mode}>
       {route === 'quick' && <QuickSearch key={showEpoch} revision={revision} />}
       {route === 'float' && settings && <FloatWindow key={`${settings.floatMode}-${showEpoch}`} mode={settings.floatMode} revision={revision} />}
       {(route === 'tray' || route === 'exit') && <BrowserTray exited={route === 'exit'} settings={activeSettings} />}

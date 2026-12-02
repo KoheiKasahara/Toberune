@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { classifyTarget, kindLabels } from '../api'
+import { api, kindLabels, supportsLaunchArgs } from '../api'
 import type { Folder, Item, ItemInput, ItemKind } from '../api'
 import { Dialog } from './Dialog'
 import { folderEntries } from './folders'
@@ -21,8 +21,24 @@ export function FolderOptions({ folders, exclude }: { folders: Folder[]; exclude
   </>
 }
 
+function formatLabels(values: string[] = []) {
+  return values.map(value => /[,、"]/u.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value).join(', ')
+}
+
 function labels(value: string) {
-  return value.split(/[,、]/u).map(text => text.trim()).filter(Boolean)
+  const result: string[] = []
+  let field = ''
+  let quoted = false
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i]
+    if (char === '"' && quoted && value[i + 1] === '"') { field += '"'; i++; continue }
+    if (char === '"' && (quoted || field.trim() === '')) { quoted = !quoted; continue }
+    if (!quoted && (char === ',' || char === '、')) { result.push(field.trim()); field = ''; continue }
+    field += char
+  }
+  if (quoted) throw new Error('タグまたは別名の引用符を閉じてください。')
+  result.push(field.trim())
+  return result.filter(Boolean)
 }
 
 export function Editor({ item, initialFolder, folders, onClose, onSave, onDelete }: EditorProps) {
@@ -30,18 +46,21 @@ export function Editor({ item, initialFolder, folders, onClose, onSave, onDelete
   const [target, setTarget] = useState(item?.target ?? '')
   const [kind, setKind] = useState<ItemKind | ''>(item?.kind ?? '')
   const [folder, setFolder] = useState(item ? item.folderId ?? '' : initialFolder ?? '')
-  const [tags, setTags] = useState(item?.tags.join(', ') ?? '')
-  const [aliases, setAliases] = useState(item?.aliases.join(', ') ?? '')
+  const [tags, setTags] = useState(formatLabels(item?.tags))
+  const [aliases, setAliases] = useState(formatLabels(item?.aliases))
   const [memo, setMemo] = useState(item?.memo ?? '')
-  const [args, setArgs] = useState(item?.args.join('\n') ?? '')
+  const [args, setArgs] = useState<string[]>(item?.args ?? [])
   const [favorite, setFavorite] = useState(item?.favorite ?? false)
   const [pinned, setPinned] = useState(item?.pinned ?? false)
   return <Dialog title={item ? 'リンクを編集' : 'リンクを登録'} onClose={onClose}
-    onSubmit={() => onSave({
-      name, target, kind: kind || classifyTarget(target), folderId: folder || null,
-      tags: labels(tags), aliases: labels(aliases), memo,
-      args: args === '' ? [] : args.replaceAll('\r\n', '\n').split('\n'), favorite, pinned,
-    })}
+    onSubmit={async () => {
+      const resolvedKind = kind || await api.detectKind(target)
+      if (args.length && (!supportsLaunchArgs(target) || (!kind && resolvedKind === 'folder'))) {
+        throw new Error('起動引数は絶対パスで指定した実行ファイル（.exe）に設定できます。')
+      }
+      await onSave({ name, target, kind: resolvedKind, folderId: folder || null,
+        tags: labels(tags), aliases: labels(aliases), memo, args, favorite, pinned })
+    }}
     extra={item && onDelete && <button type="button" onClick={() => onDelete(item)}>削除</button>}>
     <label>表示名<input autoFocus required value={name} onChange={e => setName(e.target.value)} /></label>
     <label>URL / ファイルパス<input required value={target} onChange={e => setTarget(e.target.value)}
@@ -55,11 +74,20 @@ export function Editor({ item, initialFolder, folders, onClose, onSave, onDelete
     </select></label></div>
     <label>タグ<input value={tags} onChange={e => setTags(e.target.value)} placeholder="カンマ区切り" /></label>
     <label>別名・読み仮名<input value={aliases} onChange={e => setAliases(e.target.value)} placeholder="カンマ区切り" /></label>
-    <label>メモ<textarea rows={2} value={memo} onChange={e => setMemo(e.target.value)} /></label>
+    <div className="text-field"><label htmlFor="editor-memo">メモ</label>
+      <textarea id="editor-memo" rows={2} value={memo} onChange={e => setMemo(e.target.value)} />
+    </div>
     <details open={item?.args.length ? true : undefined}>
-      <summary>起動引数</summary>
-      <label>引数（1行に1個）<textarea rows={2} value={args} spellCheck={false}
-        onChange={e => setArgs(e.target.value)} /></label>
+      <summary>起動引数（.exe）</summary>
+      {args.map((arg, index) => <div className="argument-field" key={index}>
+        <div className="text-field"><label htmlFor={'editor-arg-' + index}>引数 {index + 1}</label>
+          <textarea id={'editor-arg-' + index} rows={1} value={arg} spellCheck={false}
+            onChange={e => { const value = e.target.value; setArgs(old => old.map((entry, i) => i === index ? value : entry)) }} />
+        </div>
+        <button type="button" aria-label={'引数 ' + (index + 1) + ' を削除'}
+          onClick={() => setArgs(old => old.filter((_, i) => i !== index))}>削除</button>
+      </div>)}
+      <button type="button" onClick={() => setArgs(old => [...old, ''])}>引数を追加</button>
     </details>
     <div className="check-fields">
       <label><input type="checkbox" checked={favorite} onChange={e => setFavorite(e.target.checked)} />お気に入り</label>

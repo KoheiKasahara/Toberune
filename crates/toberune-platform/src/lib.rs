@@ -26,6 +26,55 @@ fn file_path(target: &str) -> bool {
     disk_path(target) || target.starts_with(r"\\") && !target.starts_with(r"\\.\")
 }
 
+fn valid_unc(tail: &str) -> bool {
+    let mut segments = tail.split(['\\', '/']);
+    let server = segments.next().unwrap_or_default();
+    let share = segments.next().unwrap_or_default();
+    !server.is_empty() && !share.is_empty() && !matches!(server, "." | ".." | "?")
+}
+
+fn dropped_path(path: &str) -> bool {
+    let check = |tail: &str| !tail.contains(['<', '>', '"', '|', '?', '*', ':']);
+    let plain = path.strip_prefix(r"\\?\").unwrap_or(path);
+    if disk_path(plain) {
+        return check(&plain[3..]);
+    }
+    let unc = if path.starts_with(r"\\?\") {
+        if !plain.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("UNC\\")) { return false; }
+        &plain[4..]
+    } else if let Some(tail) = path.strip_prefix(r"\\") {
+        tail
+    } else {
+        return false;
+    };
+    valid_unc(unc) && check(unc)
+}
+
+/// External drop is a registration boundary separate from manual URI entry.
+/// Check the entire text batch before probing local files or writing any rows.
+pub fn validate_drop_batch(targets: &[String]) -> Result<(), String> {
+    if targets.is_empty() || targets.len() > 256 {
+        return Err("一度に登録できる対象は 1～256 件です。".into());
+    }
+    let mut total = 0usize;
+    for text in targets {
+        let length = text.encode_utf16().take(32768).count();
+        total += length;
+        if length == 0 || length > 32767 || total > 1_048_576 || text.chars().any(char::is_control) {
+            return Err("ドロップした文字列の長さまたは形式を確認してください。".into());
+        }
+        let value = text.trim();
+        if dropped_path(value) { continue; }
+        let web = value.split_once("://").is_some_and(|(scheme, rest)| {
+            (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) &&
+                !rest.is_empty() && !rest.starts_with(['/', '\\', '?', '#']) && !value.contains('\\') &&
+                url::Url::parse(value).is_ok_and(|url| url.has_host())
+        });
+        if !web { return Err("ドロップには絶対パスまたは HTTP(S) URL を指定してください。".into()); }
+    }
+    Ok(())
+}
+
 /// Recompute the disposition from the target. Editable metadata can increase
 /// the confirmation level but cannot turn an executable into an ordinary URL.
 pub fn prepare_launch(target: &str, declared: ItemKind, args: &[String], directory: bool) -> Result<LaunchTarget, String> {
@@ -37,8 +86,8 @@ pub fn prepare_launch(target: &str, declared: ItemKind, args: &[String], directo
     let extension = target.rsplit(['/', '\\']).next().unwrap_or_default().trim_end_matches(['.', ' '])
         .rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
     let executable = file_path(target) && !directory && matches!(extension.as_str(), "exe" | "com");
-    if !args.is_empty() && !executable {
-        return Err("起動引数は実行ファイル (.exe / .com) にのみ指定できます。".into());
+    if !args.is_empty() && !(executable && extension == "exe") {
+        return Err("起動引数は実行ファイル (.exe) にのみ指定できます。".into());
     }
     let mut resolved = target.to_owned();
     let confirm = match kind {
@@ -83,5 +132,18 @@ mod tests {
         assert!(prepare_launch("a.exe", ItemKind::App, &[], false).is_err());
         assert!(prepare_launch("data:text/plain,hello", ItemKind::Uri, &[], false).is_err());
         assert!(!prepare_launch(r"C:\資料\計画.pdf", ItemKind::File, &[], false).unwrap().confirmation_required);
+    }
+
+    #[test]
+    fn invalid_drops_are_rejected_before_registration() {
+        let targets = [r"C:\資料\missing.pdf", r"\\server\share\file.txt", r"\\?\C:\資料", r"\\?\UNC\server\share", "https://example.test/資料"];
+        assert!(validate_drop_batch(&targets.map(String::from)).is_ok());
+        for invalid in ["relative.txt", "https:///host", "custom:test", "a\nb", r"\\host", r"\\.\pipe\test", r"C:\bad*name"] {
+            assert!(validate_drop_batch(&[invalid.into()]).is_err(), "{invalid}");
+        }
+        assert!(validate_drop_batch(&vec![r"C:\file.txt".into(); 257]).is_err());
+        assert!(validate_drop_batch(&[format!("C:\\{}", "字".repeat(32767))]).is_err());
+        assert!(validate_drop_batch(&vec![format!("C:\\{}", "a".repeat(32700)); 33]).is_err());
+        assert!(prepare_launch(r"C:\sample.com", ItemKind::App, &["arg".into()], false).is_err());
     }
 }

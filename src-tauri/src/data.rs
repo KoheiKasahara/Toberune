@@ -1,6 +1,6 @@
 use crate::{blocking, failure, locked, AppState, NativeResult};
 use serde::Deserialize;
-use std::{path::Path, time::{Duration, Instant}};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use toberune_core::{classify_target, ItemKind};
 use toberune_storage::{Folder, Item, ItemInput, ItemPage, ListQuery, Store};
@@ -90,12 +90,9 @@ pub async fn detect_kind(target: String) -> NativeResult<ItemKind> {
 #[tauri::command]
 pub async fn import_paths(app: AppHandle, paths: Vec<String>, folder_id: Option<String>) -> NativeResult<Vec<Item>> {
     blocking(move || {
+        toberune_platform::validate_drop_batch(&paths)?;
         let mut inputs = Vec::with_capacity(paths.len());
         for target in &paths {
-            let kind = classify_target(target, false);
-            if !matches!(kind, ItemKind::Web | ItemKind::Uri) && !Path::new(target).is_absolute() {
-                return Err("ドロップしたファイルの絶対パスを取得できませんでした。".into());
-            }
             let directory = toberune_platform::is_local_directory(target);
             inputs.push(ItemInput::from_target(target, directory, folder_id.clone()).map_err(failure)?);
         }

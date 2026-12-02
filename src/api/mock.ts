@@ -1,5 +1,5 @@
 import { prototypeCollection } from './fixtures'
-import { cleanInput, cleanName, inputFromTarget, queryItems } from './model'
+import { classifyTarget, cleanInput, cleanName, inputFromTarget, queryItems, validateDropTargets } from './model'
 import { simulateLaunch } from './mock-launch'
 import { persistentValue } from './mock-persistence'
 import type { MockStorage } from './mock-persistence'
@@ -97,6 +97,15 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
     if (!record(value)) throw new Error('設定の形式が無効です。')
     return applySettings(initialSettings(), value)
   })
+  let mainEditing = false
+  const requestExit = () => {
+    if (mainEditing) {
+      navigateMockWindow('main')
+      window.dispatchEvent(new CustomEvent('toberune:mock-main-close', { detail: 'exit' }))
+    } else {
+      navigateMockWindow('exit')
+    }
+  }
   return {
     mode: 'mock',
     list: async (query = {}) => structuredClone(queryItems(collection.read().items, query)),
@@ -147,7 +156,11 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       for (const row of state.items) if (row.folderId === id) row.folderId = parentId
       state.folders = state.folders.filter((folder) => folder.id !== id)
     }),
-    importPaths: (paths, folderId) => collection.change((state) => insert(state, paths.map((path) => inputFromTarget(path, folderId)))),
+    detectKind: async (target) => classifyTarget(target),
+    importPaths: async (paths, folderId) => {
+      const inputs = validateDropTargets(paths).map((target) => inputFromTarget(target, folderId))
+      return collection.change((state) => insert(state, inputs))
+    },
     launchItem: async (id, confirmed = false, expected) => simulateLaunch(byId(collection.read().items, id), confirmed, expected),
     itemIcon: async () => null,
     onDropPaths: async () => noListener(),
@@ -162,13 +175,24 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       return () => window.removeEventListener(mockShownEvent, receive)
     },
     onHotkeyError: async () => noListener(),
+    setMainEditing: async (editing) => { mainEditing = editing },
+    onMainCloseRequested: async (handler) => {
+      const receive = () => handler('exit')
+      window.addEventListener('toberune:mock-main-close', receive)
+      return () => window.removeEventListener('toberune:mock-main-close', receive)
+    },
     showWindow: async (kind) => navigateMockWindow(kind),
     hideWindow: async (kind) => {
-      if (kind === 'main') navigateMockWindow(preferences.read().closeAction)
-      else dismissMockWindow()
+      if (kind === 'main') {
+        const action = preferences.read().closeAction
+        if (action === 'exit') requestExit()
+        else navigateMockWindow(action)
+      } else {
+        await dismissMockWindow()
+      }
     },
     minimizeMain: async () => navigateMockWindow('tray'),
-    exitApp: async () => navigateMockWindow('exit'),
+    exitApp: async () => requestExit(),
     setFloatExpanded: async () => undefined,
     startFloatDrag: async () => undefined,
   }

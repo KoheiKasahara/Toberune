@@ -9,11 +9,11 @@ on:
 
 permissions:
   contents: read
-concurrency:
-  group: verify-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
-  cancel-in-progress: true
 jobs:
   frontend:
+    concurrency:
+      group: frontend-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -23,8 +23,6 @@ jobs:
           node-version: '24'
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - run: npm run lint
-      - run: npm test
       - run: npx playwright install --with-deps chromium
       - name: Build and check the offline preview
         if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')
@@ -37,8 +35,13 @@ jobs:
           name: Toberune-browser-preview
           retention-days: 7
           path: artifacts/Toberune-preview.html
+      - run: npm run lint
+      - run: npm test
       - run: npm run test:e2e
   core:
+    concurrency:
+      group: core-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -48,6 +51,9 @@ jobs:
       - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: cargo run --locked --release -p toberune-storage --example performance
   windows-visual:
+    concurrency:
+      group: windows-visual-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
     runs-on: windows-latest
     timeout-minutes: 18
     steps:
@@ -92,6 +98,9 @@ jobs:
         if: steps.visual.outcome == 'failure'
         run: exit 1
   windows:
+    concurrency:
+      group: verify-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: false
     runs-on: windows-latest
     timeout-minutes: 55
     steps:

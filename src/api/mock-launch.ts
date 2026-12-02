@@ -1,4 +1,4 @@
-import { classifyTarget } from './model'
+import { classifyTarget, isWindowsPath, supportsLaunchArgs } from './model'
 import type { Item, LaunchResult, LaunchTarget } from './types'
 
 // Preview only. The Windows adapter independently classifies the actual target.
@@ -9,8 +9,8 @@ export function simulateLaunch(item: Item, confirmed: boolean, expected?: Launch
   }
   const actual = classifyTarget(item.target)
   const path = item.target.replace(/\//gu, '\\')
-  const absolute = /^[a-z]:\\/iu.test(path) || /^\\\\(?:[^\\?.]+\\[^\\]+|\?\\(?:[a-z]:\\|unc\\[^\\]+\\[^\\]+))/iu.test(path)
-  if (item.args.length && (!absolute || !/\.(exe|com)$/iu.test(path))) throw new Error('引数は実行ファイルにのみ指定できます。')
+  const absolute = isWindowsPath(item.target)
+  if (item.args.length && !supportsLaunchArgs(item.target)) throw new Error('引数は絶対パスの .exe ファイルにのみ指定できます。')
   if (/^(?:javascript|vbscript|data|about):/iu.test(item.target)) throw new Error('この URI スキームは起動できません。')
   if (actual === 'web') {
     const url = new URL(item.target)

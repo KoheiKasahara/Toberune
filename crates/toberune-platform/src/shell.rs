@@ -61,9 +61,9 @@ pub fn launch(plan: &LaunchTarget) -> Result<(), String> {
 
 // Never query the actual icons of network drives or remote shortcut targets.
 fn local_disk_path(path: &str) -> bool {
-    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-    if !disk_path(path) { return false; }
-    let root = wide(&format!("{}:\\", &path[..1]));
+    let drive = path.strip_prefix(r"\\?\").unwrap_or(path);
+    if !disk_path(drive) { return false; }
+    let root = wide(&format!("{}:\\", &drive[..1]));
     if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6) { return false; }
     // Check each ancestor before looking below it. A fixed drive may contain
     // links to network shares, mounted volumes or online-only placeholders.
@@ -166,11 +166,10 @@ unsafe fn pixels(icon: HICON) -> Option<Vec<u8>> {
         if previous.is_null() || previous as isize == -1 || bits.is_null() { return None; }
         // Recover straight RGBA for both mask-based and premultiplied icons.
         let draw = |background| {
-            let data = std::slice::from_raw_parts_mut(bits as *mut u8, SIDE * SIDE * 4);
-            data.fill(background);
+            std::ptr::write_bytes(bits as *mut u8, background, SIDE * SIDE * 4);
             let drawn = DrawIconEx(dc, 0, 0, icon, SIDE as i32, SIDE as i32, 0, null_mut(), DI_NORMAL);
             GdiFlush();
-            (drawn != 0).then(|| data.to_vec())
+            (drawn != 0).then(|| std::slice::from_raw_parts(bits as *const u8, SIDE * SIDE * 4).to_vec())
         };
         let black = draw(0)?;
         let white = draw(255)?;

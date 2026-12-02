@@ -26,10 +26,24 @@ test('@smoke フォルダへドラッグで移動・手動並べ替え・URL の
   await page.locator('.listwrap').dispatchEvent('drop', { dataTransfer: payload })
   await payload.dispose()
   await expect(itemRow(page, url)).toBeVisible()
+
+  const filename = '持ち帰り資料.pdf'
+  const fileDrop = await page.evaluateHandle((name) => {
+    const data = new DataTransfer()
+    data.items.add(new File(['ブラウザ確認用'], name, { type: 'application/pdf' }))
+    return data
+  }, filename)
+  await page.locator('.listwrap').dispatchEvent('drop', { dataTransfer: fileDrop })
+  await fileDrop.dispose()
+  const file = itemRow(page, filename)
+  await expect(file).toBeVisible()
+  await expect(file.locator('.targetcell')).toHaveAttribute('title', 'C:\\Toberune-Mock\\' + filename)
+  await expect(page.getByText(/ブラウザモックの仮パス/)).toBeVisible()
   await page.reload()
   await folder(page, '生活').click()
   await expect(itemRow(page, url)).toBeVisible()
   await expect(code).toBeVisible()
+  await expect(file).toBeVisible()
 })
 
 test('子フォルダを作成し、別の親に移してもリンクを開ける', async ({ page }) => {

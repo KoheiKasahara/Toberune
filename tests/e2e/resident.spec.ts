@@ -120,3 +120,44 @@ test('ブラウザを完全に閉じて開き直すと登録データと外観�
     }
   }
 })
+
+test('設定の編集中に別窓が保存・再表示・高速検索をしても未保存の入力を保持する', async ({ page, context }) => {
+  await openManager(page)
+  const first = await settings(page)
+  const hotkey = first.getByLabel('高速検索のホットキー')
+  await hotkey.fill('Alt+Shift+K')
+
+  const secondPage = await context.newPage()
+  await openManager(secondPage)
+  const second = await settings(secondPage)
+  await second.getByRole('combobox', { name: '外観', exact: true }).selectOption('dark')
+  await second.getByRole('button', { name: '保存' }).click()
+  await expect(second).toBeHidden()
+  await page.bringToFront()
+  await expect(first.getByRole('combobox', { name: '外観', exact: true })).toHaveValue('dark')
+  await expect(hotkey).toHaveValue('Alt+Shift+K')
+
+  // Reopening an already visible settings window through the shared API preserves its focused field.
+  await hotkey.focus()
+  await page.evaluate(async () => {
+    const modulePath = '/src/api/index.ts'
+    const { api } = await import(modulePath) as typeof import('../../src/api')
+    await api.showWindow('settings')
+  })
+  await expect(hotkey).toBeFocused()
+  await expect(hotkey).toHaveValue('Alt+Shift+K')
+
+  const cancel = first.getByRole('button', { name: 'キャンセル' })
+  await cancel.focus()
+  await page.keyboard.press('Control+Alt+Space')
+  const quick = page.getByRole('combobox', { name: 'リンクを検索', exact: true })
+  await expect(quick).toBeFocused()
+  await quick.press('Escape')
+  await expect(first).toBeVisible()
+  await expect(hotkey).toHaveValue('Alt+Shift+K')
+  await cancel.click()
+  await expect(itemRow(page, 'GitHub')).toBeVisible()
+  const reopened = await settings(page)
+  await expect(reopened.getByLabel('高速検索のホットキー')).toHaveValue('Ctrl+Alt+Space')
+  await expect(reopened.getByRole('combobox', { name: '外観', exact: true })).toHaveValue('dark')
+})

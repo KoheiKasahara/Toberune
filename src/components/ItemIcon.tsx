@@ -23,17 +23,17 @@ function shellIcon(item: Pick<Item, 'id' | 'kind' | 'target'>) {
 }
 
 export function ItemIcon({ item }: { item: Item }) {
-  const [icon, setIcon] = useState<{ target: string; url: string } | null>(null)
+  const [icon, setIcon] = useState<{ target: string; kind: ItemKind; url: string } | null>(null)
   const { id, kind, target } = item
   useEffect(() => {
     if (api.mode !== 'desktop' || kind === 'web' || kind === 'uri') return
     let current = true
     void shellIcon({ id, kind, target }).then(url => {
-      if (current && url?.startsWith('data:image/png;base64,')) setIcon({ target, url })
+      if (current && url?.startsWith('data:image/png;base64,')) setIcon({ target, kind, url })
     })
     return () => { current = false }
   }, [id, kind, target])
   return <span className="typeicon" aria-label={kindLabels[kind]}>
-    {icon?.target === target ? <img src={icon.url} alt="" draggable={false} /> : glyphs[kind]}
+    {icon?.target === target && icon.kind === kind ? <img src={icon.url} alt="" draggable={false} /> : glyphs[kind]}
   </span>
 }

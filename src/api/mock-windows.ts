@@ -28,7 +28,20 @@ export function navigateMockWindow(kind: MockRoute): void {
   }
   if (kind !== 'exit') window.dispatchEvent(new CustomEvent(mockShownEvent, { detail: kind }))
 }
-export function dismissMockWindow(): void {
+export async function dismissMockWindow(): Promise<void> {
   const previous: unknown = window.history.state?.toberunePrevious
-  navigateMockWindow(previous === 'float' || previous === 'tray' ? previous : 'main')
+  // A real back navigation also restores the previous entry's own return path.
+  // Only traverse entries created by navigateMockWindow in this document.
+  if (window.history.length > 1 && routes.some((kind) => kind === previous && kind !== 'exit')) {
+    await new Promise<void>((resolve) => {
+      window.addEventListener('popstate', () => {
+        const kind = mockWindowRoute()
+        if (kind !== 'exit') window.dispatchEvent(new CustomEvent(mockShownEvent, { detail: kind }))
+        resolve()
+      }, { once: true })
+      window.history.back()
+    })
+  } else {
+    navigateMockWindow('main')
+  }
 }

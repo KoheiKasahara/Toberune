@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { DragEvent, MouseEvent, PointerEvent as ReactPointerEvent } from 'react'
-import { api, inputFromTarget } from '../api'
-import type { ItemInput } from '../api'
+import { api } from '../api'
 
 export type DragSource = { kind: 'items'; ids: string[] } | { kind: 'folder'; id: string }
 export type DropTarget =
@@ -14,9 +13,20 @@ interface Options {
   selected: ReadonlySet<string>
   currentFolder: string | null
   internal(source: DragSource, target: DropTarget): Promise<void>
-  register(inputs: ItemInput[], filenamesOnly: boolean): Promise<void>
-  importFiles(paths: string[], folderId: string | null): Promise<void>
+  importFiles(paths: string[], folderId: string | null, mockFileDrop?: boolean): Promise<void>
   onError(cause: unknown): void
+}
+
+function mockFilePaths(data: DataTransfer): string[] {
+  if (data.files.length > 256) throw new Error('一度にドロップできるファイルは 256 件までです。')
+  return Array.from(data.files, (file, index) => {
+    const name = file.name
+    const invalid = /[<>:"/\\|?*\p{Cc}]/u.test(name) || /[. ]$/u.test(name)
+    const reserved = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name)
+    if (!name || name.length > 255 || invalid || reserved) throw new Error('Windows で使えるファイル名を指定してください。')
+    const directory = data.items[index]?.webkitGetAsEntry?.()?.isDirectory
+    return 'C:\\Toberune-Mock\\' + name + (directory ? '\\' : '')
+  })
 }
 
 function element(target: EventTarget | null) {
@@ -80,12 +90,44 @@ export function useManagerDrag(options: Options) {
     return () => { disposed = true; unlisten?.() }
   }, [options.onError])
   useEffect(() => {
+    // A browser issues pointercancel as it hands an internal drag off to HTML5.
+    // The ref remains live until drop or dragend for that path.
+    if (api.mode !== 'desktop') return
+    let frame = 0
+    let clientX = 0
+    let clientY = 0
+    function scrollAtEdge() {
+      frame = 0
+      if (!dragging.current) return
+      const under = document.elementFromPoint(clientX, clientY)
+      const scroller = under?.closest<HTMLElement>('.listwrap,.sidebar')
+      if (!scroller) return
+      const bounds = scroller.getBoundingClientRect()
+      const edge = Math.min(32, bounds.height / 4)
+      const top = clientY - bounds.top
+      const bottom = bounds.bottom - clientY
+      const step = top < edge ? -Math.ceil((edge - top) / 3) : bottom < edge ? Math.ceil((edge - bottom) / 3) : 0
+      const offset = scroller.scrollTop
+      if (!step) return
+      scroller.scrollTop += step
+      if (offset === scroller.scrollTop) return
+      mark(destination(document.elementFromPoint(clientX, clientY), clientY))
+      frame = requestAnimationFrame(scrollAtEdge)
+    }
+    function stop() {
+      cancelAnimationFrame(frame)
+      frame = 0
+      end()
+    }
     function move(event: PointerEvent) {
       const start = pointer.current
       if (!start || event.pointerId !== start.id) return
       if (!dragging.current && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) return
       dragging.current = start.source
-      mark(destination(document.elementFromPoint(event.clientX, event.clientY), event.clientY))
+      clientX = event.clientX
+      clientY = event.clientY
+      mark(destination(document.elementFromPoint(clientX, clientY), clientY))
+      if (!frame) frame = requestAnimationFrame(scrollAtEdge)
       event.preventDefault()
     }
     function release(event: PointerEvent) {
@@ -97,18 +139,18 @@ export function useManagerDrag(options: Options) {
         if (hit && !latest.current.blocked)
           void latest.current.internal(source, hit.dest).catch(latest.current.onError)
       }
-      end()
+      stop()
     }
     window.addEventListener('pointermove', move, { passive: false })
     window.addEventListener('pointerup', release)
-    window.addEventListener('pointercancel', end)
-    window.addEventListener('blur', end)
+    window.addEventListener('pointercancel', stop)
+    window.addEventListener('blur', stop)
     return () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', release)
-      window.removeEventListener('pointercancel', end)
-      window.removeEventListener('blur', end)
-      end()
+      window.removeEventListener('pointercancel', stop)
+      window.removeEventListener('blur', stop)
+      stop()
     }
   }, [])
 
@@ -144,18 +186,30 @@ export function useManagerDrag(options: Options) {
     const data = event.dataTransfer
     if (data.files.length) {
       if (api.mode !== 'mock') return
-      const inputs = Array.from(data.files, (file, i) =>
-        inputFromTarget(file.name, folder, data.items[i]?.webkitGetAsEntry?.()?.isDirectory ?? false))
-      void current.register(inputs, true).catch(current.onError)
+      try { void current.importFiles(mockFilePaths(data), folder, true).catch(current.onError) }
+      catch (error) { current.onError(error) }
       return
     }
     const urls = data.getData('text/uri-list')
-    const lines = (urls || data.getData('text/plain')).split(/\r\n|\r|\n/u)
-      .map(line => line.trim()).filter(line => line && (!urls || !line.startsWith('#')))
-    if (lines.length) void current.register(lines.map(line => inputFromTarget(line, folder)), false).catch(current.onError)
+    const raw = urls || data.getData('text/plain')
+    if (raw.length > 1_048_576 + 2 * 256) {
+      current.onError('ドロップするリンク先の合計は 1,048,576 文字以内にしてください。')
+      return
+    }
+    const paths: string[] = []
+    for (const match of raw.matchAll(/[^\r\n]+/gu)) {
+      const path = match[0].trim()
+      if (!path || (urls && path.startsWith('#'))) continue
+      if (paths.length >= 256) {
+        current.onError('一度にドロップできるリンクは 256 件までです。')
+        return
+      }
+      paths.push(path)
+    }
+    if (paths.length) void current.importFiles(paths, folder).catch(current.onError)
   }
   return { onPointerDownCapture, onDragStart, onDragOver, onDrop, onDragEnd: end,
-    onDragLeave: (event: DragEvent) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) mark(null) },
+    onDragLeave: (event: DragEvent) => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) mark(null) },
     onClickCapture: (event: MouseEvent) => {
       if (suppressClick.current) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false }
     },

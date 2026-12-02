@@ -84,6 +84,7 @@ export interface LauncherApi {
   moveFolder(id: string, parentId: string | null): Promise<void>
   deleteFolder(id: string): Promise<void>
   launchItem(id: string, confirmed?: boolean, expected?: LaunchTarget): Promise<LaunchResult>
+  detectKind(target: string): Promise<ItemKind>
   itemIcon(id: string): Promise<string | null>
   importPaths(paths: string[], folderId: string | null): Promise<Item[]>
   onDropPaths(handler: (paths: string[], position: DropPosition) => void): Promise<Unsubscribe>
@@ -94,6 +95,8 @@ export interface LauncherApi {
   onSettingsChange(handler: () => void): Promise<Unsubscribe>
   onWindowShown(handler: (kind: WindowKind) => void): Promise<Unsubscribe>
   onHotkeyError(handler: (message: string) => void): Promise<Unsubscribe>
+  setMainEditing(editing: boolean): Promise<void>
+  onMainCloseRequested(handler: (action: 'exit') => void): Promise<Unsubscribe>
   showWindow(kind: WindowKind): Promise<void>
   hideWindow(kind: WindowKind): Promise<void>
   setFloatExpanded(expanded: boolean, detailed?: boolean, pinCount?: number): Promise<void>

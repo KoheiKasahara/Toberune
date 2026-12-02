@@ -4,11 +4,17 @@ import { api } from '../api'
 import type { Settings } from '../api'
 import { acceleratorFromEvent } from './hotkey'
 import { describeError } from './launch'
-import { closeResidentWindow, showNotice } from './navigation'
+import { showNotice } from './navigation'
 
 type Options = Pick<Settings, 'closeAction' | 'autostart' | 'startupMode' | 'floatMode' | 'alwaysOnTop' | 'theme' | 'hotkey'>
 
-export function SettingsWindow({ settings, onSaved }: { settings: Settings; onSaved(next: Settings): void }) {
+interface Props {
+  settings: Settings
+  onSaved(next: Settings): void
+  onClose(): Promise<void>
+}
+
+export function SettingsWindow({ settings, onSaved, onClose }: Props) {
   const [changes, setChanges] = useState<Partial<Options>>({})
   const [recording, setRecording] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -39,7 +45,7 @@ export function SettingsWindow({ settings, onSaved }: { settings: Settings; onSa
       onSaved(result)
       setChanges({})
       showNotice('設定を保存しました。')
-      await closeResidentWindow('settings')
+      await onClose()
     } catch (cause) {
       setError(describeError(cause))
     } finally {
@@ -72,14 +78,14 @@ export function SettingsWindow({ settings, onSaved }: { settings: Settings; onSa
       onKeyDown={event => {
         if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229 && !busy) {
           event.preventDefault()
-          void closeResidentWindow('settings')
+          void onClose()
         }
       }}>
       <header className="resident-heading">
         <h1 id="settings-title">設定</h1>
         {api.mode === 'mock' && <small>ブラウザモック</small>}
         <button type="button" className="resident-close" aria-label="設定を閉じる" disabled={busy}
-          onClick={() => void closeResidentWindow('settings')}>×</button>
+          onClick={() => void onClose()}>×</button>
       </header>
       <form className="resident-settings-form" onSubmit={save}>
         <fieldset disabled={busy}>
@@ -140,7 +146,7 @@ export function SettingsWindow({ settings, onSaved }: { settings: Settings; onSa
         {api.mode === 'mock' && <p className="resident-mock-note">ホットキーはこのページ内で有効です。Windows の常駐操作はブラウザ上で再現します。</p>}
         {error && <p role="alert" className="resident-error">{error}</p>}
         <div className="resident-actions">
-          <button type="button" disabled={busy} onClick={() => void closeResidentWindow('settings')}>キャンセル</button>
+          <button type="button" disabled={busy} onClick={() => void onClose()}>キャンセル</button>
           <button type="submit" className="primary" disabled={busy || recording}>保存</button>
         </div>
       </form>

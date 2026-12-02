@@ -112,20 +112,28 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
     }
     return (await api.list({ ...groupQuery(group), offset: start, limit: length })).items
   }
+  async function rangeIds(group: Group, start: number, length: number, request: number) {
+    const ids: string[] = []
+    while (ids.length < length && request === serial.current) {
+      const batch = await range(group, start + ids.length, Math.min(length - ids.length, 2048))
+      if (!batch.length) break
+      for (const item of batch) ids.push(item.id)
+    }
+    return ids
+  }
   async function choose(point: Cursor, extend: boolean, toggle: boolean) {
     const request = ++serial.current
     const from = extend && anchor.current?.group === point.group ? anchor.current.index : point.index
     if (!extend || !anchor.current) anchor.current = point
     cursor.current = point
     const start = Math.min(from, point.index)
-    const items = await range(point.group, start, Math.abs(point.index - from) + 1)
-    if (request !== serial.current) return
-    const item = items[point.index - start]
-    if (!item) return
-    setActive(activeId(item, point.group))
+    const ids = await rangeIds(point.group, start, Math.abs(point.index - from) + 1, request)
+    const id = ids[point.index - start]
+    if (!id || request !== serial.current) return
+    setActive('item-' + point.group + '-' + id)
     const next = toggle ? new Set(selection) : new Set<string>()
-    if (toggle && !extend && next.has(item.id)) next.delete(item.id)
-    else for (const row of items) next.add(row.id)
+    if (toggle && !extend && next.has(id)) next.delete(id)
+    else for (const selected of ids) next.add(selected)
     select(next)
   }
   function reveal(point: Cursor) {
@@ -167,11 +175,13 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
       await choose(point, event.shiftKey, false)
       return
     }
+    // Keep cursor navigation repeatable, while requiring one physical press for actions.
+    if (event.repeat) { event.preventDefault(); return }
     if (mod && event.key.toLowerCase() === 'a') {
       event.preventDefault()
       const pending = ++serial.current
-      const all = await range('results', 0, count)
-      if (pending === serial.current) select(new Set(all.map(item => item.id)))
+      const ids = await rangeIds('results', 0, count, pending)
+      if (pending === serial.current) select(new Set(ids))
       return
     }
     if (event.key === 'Escape') { serial.current++; select(new Set()); anchor.current = null; return }

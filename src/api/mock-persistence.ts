@@ -29,7 +29,8 @@ export function persistentValue<T>(key: string, storage: MockStorage | undefined
       return structuredClone(result)
     }
     // Each same-origin tab reads the latest state inside the write lock.
-    if (typeof navigator !== 'undefined' && navigator.locks) return navigator.locks.request(key, commit)
+    const locks = typeof window === 'undefined' ? undefined : window.navigator?.locks
+    if (locks && !storage) return locks.request(key, commit)
     return commit()
   }
   function subscribe(handler: () => void): Unsubscribe {

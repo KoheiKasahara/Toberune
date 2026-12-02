@@ -12,6 +12,48 @@ export function classifyTarget(value: string, isDirectory = false): ItemKind {
   if (/\.(bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|py|sh)$/u.test(target)) return 'script'
   return 'file'
 }
+// Shell registration accepts drive roots and fully qualified network shares.
+// Device namespaces such as \\.\ and \\?\GLOBALROOT are outside this model.
+export function isWindowsPath(value: string): boolean {
+  const path = value.replace(/\//gu, '\\')
+  if (/^[a-z]:\\/iu.test(path)) return true
+  if (!path.startsWith('\\\\')) return false
+  let tail = path.slice(2)
+  if (tail.startsWith('?\\')) {
+    tail = tail.slice(2)
+    if (/^[a-z]:\\/iu.test(tail)) return true
+    if (!/^unc\\/iu.test(tail)) return false
+    tail = tail.slice(4)
+  }
+  const [server, share] = tail.split('\\')
+  return Boolean(server && share && server !== '.' && server !== '..' && share !== '.' && share !== '..' &&
+    !/[<>:"|?*]/u.test(server + share))
+}
+export function supportsLaunchArgs(target: string): boolean {
+  const trimmed = target.trim()
+  return isWindowsPath(trimmed) && !/\p{Cc}/u.test(trimmed) && /\.exe$/iu.test(trimmed)
+}
+
+export function validateDropTargets(targets: string[]): string[] {
+  if (targets.length > 256) throw new Error('一度に取り込める対象は 256 件までです。')
+  let units = 0
+  return targets.map((value) => {
+    units += value.length
+    if (value.length > 32767 || units > 1048576) throw new Error('取り込み対象の文字数が上限を超えています。')
+    const target = value.trim()
+    if (target && !/\p{Cc}/u.test(value)) {
+      if (isWindowsPath(target)) return target
+      if (/^https?:\/\/[^/?#\\\s]+(?:[/?#]|$)/iu.test(target) && !/[\\\s]/u.test(target)) {
+        try {
+          if (new URL(target).hostname) return target
+        } catch {
+          // Report the same input error for an invalid hostname, port, or scheme.
+        }
+      }
+    }
+    throw new Error('取り込みには有効な HTTP(S) URL または Windows の絶対パスを指定してください。')
+  })
+}
 export function inputFromTarget(value: string, folderId: string | null = null, isDirectory = false): ItemInput {
   const target = value.trim()
   const kind = classifyTarget(target, isDirectory)

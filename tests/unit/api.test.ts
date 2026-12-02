@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDesktopApi } from '../../src/api/desktop'
 import { createMockApi } from '../../src/api/mock'
-import { classifyTarget, inputFromTarget } from '../../src/api/model'
+import { mockWindowRoute } from '../../src/api/mock-windows'
+import { classifyTarget, inputFromTarget, supportsLaunchArgs, validateDropTargets } from '../../src/api/model'
 import type { ItemInput } from '../../src/api/types'
 
 function memoryStorage() {
@@ -151,3 +152,88 @@ describe('対象と起動の境界', () => {
   })
 })
 
+
+describe('外部からの取り込みとプレビューの復帰', () => {
+  it('Node 24 の Navigator に Web Locks があっても、ブラウザ外の保存処理はロックを待たない', async () => {
+    const request = vi.fn(() => { throw new Error('ブラウザ外でのロック取得') })
+    vi.stubGlobal('navigator', { locks: { request } })
+    const api = createMockApi(memoryStorage())
+    const row = await api.createItem(note)
+    expect(await api.getItem(row.id)).toEqual(row)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('ドロップ全体を先に検証し、不正な URI や相対パスが混在する場合も全件を取り消す', async () => {
+    const api = createMockApi(memoryStorage())
+    const valid = ['C:\\資料\\日報.pdf', '\\\\server\\share\\図面', '\\\\?\\D:\\長い名前\\app.exe', 'https://例え.jp/資料']
+    expect((await api.importPaths(valid, null)).map((item) => item.target)).toEqual(valid)
+    for (const target of ['relative.exe', 'C:file.txt', '\\\\server', '\\\\.\\device', '\\\\?\\GLOBALROOT\\Device',
+      'ms-settings:display', 'about:blank', 'https:///example.test', 'https://', 'https://site:99999', 'http://x/\u0000']) {
+      await expect(api.importPaths([valid[0], target], null)).rejects.toThrow()
+    }
+    expect((await api.list({ limit: 0 })).total).toBe(62)
+    expect(() => validateDropTargets(Array<string>(257).fill(valid[0]))).toThrow('256')
+    expect(() => validateDropTargets(['C:\\' + '文'.repeat(32765)])).toThrow('上限')
+    // Each supplementary character occupies two UTF-16 units.
+    expect(() => validateDropTargets(Array<string>(33).fill('C:\\' + '😀'.repeat(16000)))).toThrow('上限')
+  })
+
+  it('引数は絶対パスの .exe だけに許可し、デスクトップは実ファイルの種別を問い合わせる', async () => {
+    expect(supportsLaunchArgs('C:\\資料\\app.EXE')).toBe(true)
+    expect(supportsLaunchArgs('\\\\?\\UNC\\server\\share\\app.exe')).toBe(true)
+    for (const target of ['app.exe', 'C:app.exe', 'C:\\work\\app.com', 'C:\\work\\app.cmd', 'https://site/app.exe']) {
+      expect(supportsLaunchArgs(target)).toBe(false)
+    }
+    const mock = createMockApi(memoryStorage())
+    expect(await mock.detectKind('ms-settings:display')).toBe('uri')
+    const com = await mock.createItem({ name: '旧式', kind: 'app', target: 'C:\\Tools\\old.com', args: ['test'] })
+    await expect(mock.launchItem(com.id)).rejects.toThrow('.exe')
+    const invoke = vi.fn().mockResolvedValue('folder')
+    vi.stubGlobal('window', { __TAURI__: { core: { invoke } } })
+    expect(await createDesktopApi().detectKind('C:\\拡張子なし')).toBe('folder')
+    expect(invoke).toHaveBeenCalledWith('detect_kind', { target: 'C:\\拡張子なし' })
+  })
+
+  it.each(['https://preview.test/manager?test=1', 'file:///C:/Preview/Toberune.html'])(
+    '設定から開いた高速検索を閉じると、設定・呼び出し元の順に戻る (%s)', async (href) => {
+      const events = new EventTarget()
+      const location = { href }
+      const entries: { url: string; state: unknown }[] = [{ url: href, state: null }]
+      let index = 0
+      const history = {
+        get length() { return entries.length },
+        get state() { return entries[index].state },
+        pushState(state: unknown, _unused: string, url: string) {
+          entries.splice(++index, entries.length, { state, url })
+          location.href = url
+        },
+        back() {
+          if (index > 0) {
+            location.href = entries[--index].url
+            events.dispatchEvent(new Event('popstate'))
+          }
+        },
+      }
+      vi.stubGlobal('window', Object.assign(events, { location, history }))
+      const api = createMockApi(memoryStorage())
+      await api.showWindow('settings')
+      await api.showWindow('quick')
+      expect(mockWindowRoute()).toBe('quick')
+      await api.hideWindow('quick')
+      expect(mockWindowRoute()).toBe('settings')
+      await api.hideWindow('settings')
+      expect(mockWindowRoute()).toBe('main')
+      const onClose = vi.fn()
+      const unlisten = await api.onMainCloseRequested(onClose)
+      await api.setMainEditing(true)
+      await api.showWindow('tray')
+      await api.exitApp()
+      expect(mockWindowRoute()).toBe('main')
+      expect(onClose).toHaveBeenCalledWith('exit')
+      unlisten()
+      await api.setMainEditing(false)
+      await api.exitApp()
+      expect(mockWindowRoute()).toBe('exit')
+    },
+  )
+})

@@ -1,13 +1,21 @@
 use crate::{blocking, failure, geometry, locked, settings::Settings, AppState, NativeResult};
 use tauri::{webview::NewWindowResponse, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use std::sync::atomic::Ordering;
+
 const LABELS: [&str;4] = ["quick","settings","float","main"];
 
 fn dismiss(app: &AppHandle, label: &str) -> NativeResult<()> {
     if let Some(win) = app.get_webview_window(label) {
         let save = geometry::save(app,&win);
         locked(&app.state::<AppState>().confirmations)?.remove(label);
-        win.destroy().map_err(failure)?;
+        let state = app.state::<AppState>();
+        if label == "main" && state.main_editing.load(Ordering::Acquire) {
+            // Keep the live form, selections and caret while its window is hidden.
+            win.hide().map_err(failure)?;
+        } else {
+            win.destroy().map_err(failure)?;
+        }
         save?;
     }
     Ok(())
@@ -67,7 +75,7 @@ pub fn hide(app: &AppHandle, kind: &str) -> NativeResult<()> {
     let prefs = locked(&state.prefs)?.clone();
     match kind {
         "main" => match prefs.close_action.as_str() {
-            "exit"=>exit(app),
+            "exit"=>exit_locked(app),
             "float"=>{ open(app,"float",&prefs)?; dismiss(app,"main") }
             _=>tray(app),
         },
@@ -76,9 +84,33 @@ pub fn hide(app: &AppHandle, kind: &str) -> NativeResult<()> {
     }
 }
 
-pub fn exit(app: &AppHandle) -> NativeResult<()> {
+fn exit_locked(app: &AppHandle) -> NativeResult<()> {
+    let state = app.state::<AppState>();
+    if state.main_editing.load(Ordering::Acquire) {
+        if let Some(main) = app.get_webview_window("main") {
+            if main.is_minimized().map_err(failure)? { main.unminimize().map_err(failure)?; }
+            geometry::repair(app, &main)?;
+            main.show().map_err(failure)?;
+            main.set_focus().map_err(failure)?;
+            app.emit_to("main", "main-close-requested", "exit").map_err(failure)?;
+            return Ok(());
+        }
+    }
     for win in app.webview_windows().values() { let _ = geometry::save(app,win); }
     app.exit(0);
+    Ok(())
+}
+
+pub fn exit(app: &AppHandle) -> NativeResult<()> {
+    let state = app.state::<AppState>();
+    let _transition = locked(&state.window_gate)?;
+    exit_locked(app)
+}
+
+#[tauri::command]
+pub fn set_main_editing(app: AppHandle, window: WebviewWindow, editing: bool) -> NativeResult<()> {
+    if window.label() != "main" { return Err("通常画面からのみ変更できます。".into()); }
+    app.state::<AppState>().main_editing.store(editing, Ordering::Release);
     Ok(())
 }
 

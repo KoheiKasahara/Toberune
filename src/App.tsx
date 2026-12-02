@@ -10,6 +10,7 @@ import { useManagerDrag } from './components/drag'
 import { ItemCollection } from './components/ItemCollection'
 import type { CollectionHandle, SelectionAction } from './components/ItemCollection'
 import { Dialog } from './components/Dialog'
+import { MainDraftGuard } from './components/MainDraftGuard'
 import { Editor, FolderDialog, MoveItemsDialog } from './components/Editor'
 import type { FolderTask } from './components/Editor'
 import { ContextMenu } from './components/ContextMenu'
@@ -179,13 +180,11 @@ function Manager() {
       }
       await api.reorderItems(source.ids, before)
     },
-    async register(inputs, filenamesOnly) {
-      const added = await api.createItems(inputs)
-      notify(added.length + (filenamesOnly ? ' 件をファイル名で登録しました（ブラウザモック）。' : ' 件のリンクを登録しました。'))
-    },
-    async importFiles(paths, folderId) {
+    async importFiles(paths, folderId, mockFileDrop) {
       const added = await api.importPaths(paths, folderId)
-      notify(added.length + ' 件のリンクを登録しました。')
+      notify(added.length + (mockFileDrop
+        ? ' 件をブラウザモックの仮パス（C:\\Toberune-Mock）で登録しました。'
+        : ' 件のリンクを登録しました。'))
     },
   })
   function folderMenu(folder: Folder, event: MouseEvent) {
@@ -219,7 +218,7 @@ function Manager() {
   const firstFolder = folders.find(folder => folder.parentId === null)
   return <div id="app" className="manager app" {...drag}>
     <header className="titlebar" data-tauri-drag-region="">
-      <span className="logo" data-tauri-drag-region="">L·</span>
+      <span className="logo" data-tauri-drag-region="">T·</span>
       <strong data-tauri-drag-region="">Toberune</strong>
       <small data-tauri-drag-region="">LOCAL WORKSPACE</small><div className="spacer" data-tauri-drag-region="" />
       <button title="設定" aria-label="設定を開く" onClick={() => openResident('settings')}>⚙</button>
@@ -240,7 +239,7 @@ function Manager() {
           <input id="search" ref={searchField} type="search" aria-label="リンクを検索" placeholder="⌕ リンクを検索..." value={search}
             onChange={e => { setSearch(e.target.value); select(new Set()) }}
             onKeyDown={e => {
-              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.repeat) return
               if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); collection.current?.first(e.key === 'Enter') }
             }} />
           {(['cards', 'list'] as const).map(view => {
@@ -313,6 +312,8 @@ function Manager() {
           case 'delete': await api.deleteFolder(task.folder.id); break
         }
       }} />}
+    <MainDraftGuard editing={!!panel && (panel.type === 'edit' || panel.type === 'move' ||
+      (panel.type === 'folder' && panel.task.type !== 'delete'))} onError={onError} />
     <LaunchConfirmation launch={launch} />
     {notice && <div className={'manager-toast' + (notice.error ? ' error' : '')} role={notice.error ? 'alert' : 'status'}>
       <span>{notice.text}</span><button aria-label="通知を閉じる" onClick={() => setNotice(null)}>×</button>

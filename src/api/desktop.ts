@@ -1,3 +1,4 @@
+import { validateDropTargets } from './model'
 import type { DropPosition, LauncherApi, Unsubscribe } from './types'
 
 type TauriDrop = { type: 'drop'; paths: string[]; position: DropPosition } | { type: 'enter' | 'over' | 'leave' }
@@ -57,8 +58,9 @@ export function createDesktopApi(): LauncherApi {
     moveFolder: (id, parentId) => command('move_folder', { id, parentId }),
     deleteFolder: (id) => command('delete_folder', { id }),
     launchItem: (id, confirmed = false, expected) => command('launch_item', { id, confirmed, expected: expected ?? null }),
+    detectKind: (target) => command('detect_kind', { target }),
     itemIcon: (id) => command('item_icon', { id }),
-    importPaths: (paths, folderId) => command('import_paths', { paths, folderId }),
+    importPaths: async (paths, folderId) => command('import_paths', { paths: validateDropTargets(paths), folderId }),
     async onDropPaths(handler) {
       try {
         return await bridge().webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
@@ -76,6 +78,8 @@ export function createDesktopApi(): LauncherApi {
     onSettingsChange: (handler) => listen('settings-changed', handler),
     onWindowShown: (handler) => listen('window-shown', handler),
     onHotkeyError: (handler) => listen('hotkey-error', handler),
+    setMainEditing: (editing) => command('set_main_editing', { editing }),
+    onMainCloseRequested: (handler) => listen('main-close-requested', handler),
     showWindow: (kind) => command('show_window', { kind }),
     hideWindow: (kind) => command('hide_window', { kind }),
     startFloatDrag: () => command('start_float_drag'),
