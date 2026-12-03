@@ -75,6 +75,31 @@ test('@smoke トレイ復帰とドック・ボタン・画面端の各フロー�
   }
 })
 
+test('幅32pxのフロートで通知がピンを覆わず、メニューで読める', async ({ page }) => {
+  // The browser preview leaves a 5px margin outside the dock.
+  await page.setViewportSize({ width: 37, height: 82 })
+  await page.goto('/?window=float')
+  const dock = page.getByRole('region', { name: 'フロート', exact: true })
+  await expect(dock).toHaveCSS('width', '32px')
+  const pin = dock.getByRole('button', { name: 'GitHub', exact: true })
+  const before = await pin.screenshot()
+  const message = '高速検索のホットキーを登録できませんでした。設定で別のキーを選んでください。'
+  await page.evaluate(text => {
+    window.dispatchEvent(new CustomEvent('toberune:resident-notice', { detail: { text, error: true } }))
+  }, message)
+  const menu = dock.getByRole('button', { name: 'フロートのメニュー（通知あり）' })
+  await expect(menu).toBeVisible()
+  expect((await pin.screenshot()).equals(before)).toBe(true)
+  await dock.getByRole('button', { name: '通常画面を開く' }).click({ trial: true })
+  await pin.click({ trial: true })
+  await menu.click()
+  await page.setViewportSize({ width: 305, height: 240 })
+  await expect(dock.getByRole('alert')).toContainText(message)
+  await dock.getByRole('button', { name: '通知を閉じる' }).click()
+  await dock.getByRole('button', { name: 'メニューを閉じる' }).click()
+  await expect(dock.getByRole('button', { name: 'フロートのメニュー', exact: true })).toBeVisible()
+})
+
 test('ブラウザを完全に閉じて開き直すと登録データと外観・閉じる設定が復元する', async ({ playwright, baseURL }) => {
   const temp = await realpath(tmpdir())
   const profile = await mkdtemp(join(temp, 'toberune-e2e-'))

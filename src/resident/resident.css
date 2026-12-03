@@ -115,6 +115,11 @@
   width: 100%; height: 100%; background: var(--selected); color: var(--accent);
 }
 .resident-host .resident-float-menu-trigger { font-size: 15px; }
+.resident-float-menu-trigger[data-has-notice] { position: relative; }
+.resident-float-menu-trigger[data-has-notice]::after {
+  content: ''; position: absolute; top: 1px; right: 1px; width: 5px; height: 5px;
+  border-radius: 50%; background: var(--accent);
+}
 .resident-dock-items {
   display: flex; flex: 1 1 auto; flex-direction: column; gap: 3px; min-width: 0; min-height: 0;
   overflow: auto; scrollbar-width: none; overscroll-behavior: contain;
@@ -146,12 +151,17 @@
 .resident-confirm code { user-select: text; }
 .resident-confirm .resident-actions { position: sticky; bottom: 0; padding-bottom: 0; background: var(--panel); }
 .resident-notice {
-  display: flex; position: fixed; z-index: 12; bottom: 12px; left: 50%; transform: translateX(-50%);
-  align-items: center; gap: 8px; padding: 5px 8px; max-width: calc(100% - 12px); width: max-content;
-  max-height: calc(100% - 12px); overflow: auto; border: 1px solid var(--line); border-radius: 6px;
-  background: var(--panel); color: var(--text); box-shadow: 0 3px 18px #0003; font-size: 12px;
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--text); font-size: 12px;
+}
+#root > .resident-notice {
+  position: fixed; z-index: 12; bottom: 12px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100% - 12px); max-height: calc(100% - 12px);
+  overflow: auto; box-shadow: 0 3px 18px #0003;
 }
 .resident-notice span { min-width: 0; overflow-wrap: anywhere; }
+.resident-float-menu .resident-notice button { flex: none; }
 @media (max-height: 160px) and (min-aspect-ratio: 2/1) {
   .resident-float[data-detailed=false] { flex-direction: row; }
   .resident-float[data-detailed=false] .resident-dock-items { flex-direction: row; }
