@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactNode } from 'react'
 import { api } from '../api'
 import type { Settings } from '../api'
 import { ItemIcon } from '../components/ItemIcon'
@@ -11,7 +11,7 @@ const pageSize = 30
 const maxVisiblePins = 8
 type Panel = 'compact' | 'menu' | 'names'
 
-export function FloatWindow({ mode, revision }: { mode: Settings['floatMode']; revision: number }) {
+export function FloatWindow({ mode, revision, notices }: { mode: Settings['floatMode']; revision: number; notices: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [panel, setPanel] = useState<Panel>('compact')
   const [offset, setOffset] = useState(0)
@@ -111,6 +111,7 @@ export function FloatWindow({ mode, revision }: { mode: Settings['floatMode']; r
   }
 
   const logoLabel = !expanded ? 'フロートを展開' : mode === 'dock' ? '通常画面を開く' : 'フロートを収納'
+  const menuLabel = notices ? 'フロートのメニュー（通知あり）' : 'フロートのメニュー'
   return <section ref={section} tabIndex={-1} aria-label="フロート" className="resident-float"
     data-mode={mode} data-expanded={expanded} data-panel={panel} data-detailed={detailed}
     style={{ '--dock-length': `${length}px` } as CSSProperties}
@@ -130,6 +131,7 @@ export function FloatWindow({ mode, revision }: { mode: Settings['floatMode']; r
         <strong>フロート</strong>
         <button aria-label="メニューを閉じる" onClick={() => showPanel('compact')}>×</button>
       </header>
+      {notices}
       <button ref={firstAction} onClick={() => void showResidentWindow('main')}>通常画面を開く</button>
       <button onClick={() => void showResidentWindow('quick')}>高速検索</button>
       <button onClick={() => void showResidentWindow('settings')}>設定</button>
@@ -162,8 +164,8 @@ export function FloatWindow({ mode, revision }: { mode: Settings['floatMode']; r
             onClick={() => void showResidentWindow('main')}>＋<span className="resident-item-name">リンクをピン留め</span></button>}
           {error && <button title={error} aria-label="ピン留めを再読み込み" onClick={retry}>↻</button>}
         </div>
-        <button ref={menu} type="button" className="resident-float-menu-trigger" aria-label="フロートのメニュー"
-          title="フロートのメニュー" onClick={() => { setLaunchError(''); showPanel('menu') }}>⚙</button>
+        <button ref={menu} type="button" className="resident-float-menu-trigger" aria-label={menuLabel}
+          data-has-notice={notices ? true : undefined} title={menuLabel} onClick={() => { setLaunchError(''); showPanel('menu') }}>⚙</button>
       </>}
     </>}
     <LaunchConfirmation launch={launch} />

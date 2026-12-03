@@ -155,6 +155,14 @@ export function ResidentRoot({ children }: { children: ReactNode }) {
   // The browser previews independent native windows in the same tab.
   const showManager = route === 'main' || (api.mode === 'mock' && mainVisited)
   const showSettings = route === 'settings' || (api.mode === 'mock' && settingsOpen)
+  const notices = (settingsError || notice) ? <>
+    {settingsError && <div className="resident-notice" role="alert">
+      <span>{settingsError}</span><button onClick={() => setRetry(value => value + 1)}>設定を再読込</button>
+    </div>}
+    {notice && <div className="resident-notice" role={notice.error ? 'alert' : 'status'}>
+      <span>{notice.text}</span><button aria-label="通知を閉じる" onClick={() => setNotice(null)}>×</button>
+    </div>}
+  </> : null
   return <>
     {showManager && <div className="resident-manager-host" hidden={route !== 'main'}>{children}</div>}
     {showSettings && <div hidden={route !== 'settings'}>
@@ -167,14 +175,10 @@ export function ResidentRoot({ children }: { children: ReactNode }) {
     </div>}
     {route !== 'main' && route !== 'settings' && <div className="resident-host" data-window={route} data-runtime={api.mode}>
       {route === 'quick' && <QuickSearch key={showEpoch} revision={revision} />}
-      {route === 'float' && settings && <FloatWindow key={`${settings.floatMode}-${showEpoch}`} mode={settings.floatMode} revision={revision} />}
+      {route === 'float' && (settings || settingsError) && <FloatWindow key={`${activeSettings.floatMode}-${showEpoch}`}
+        mode={activeSettings.floatMode} revision={revision} notices={notices} />}
       {(route === 'tray' || route === 'exit') && <BrowserTray exited={route === 'exit'} settings={activeSettings} />}
     </div>}
-    {settingsError && <div className="resident-notice" role="alert">
-      <span>{settingsError}</span><button onClick={() => setRetry(value => value + 1)}>設定を再読込</button>
-    </div>}
-    {notice && <div className="resident-notice" role={notice.error ? 'alert' : 'status'}>
-      <span>{notice.text}</span><button aria-label="通知を閉じる" onClick={() => setNotice(null)}>×</button>
-    </div>}
+    {route !== 'float' && notices}
   </>
 }
