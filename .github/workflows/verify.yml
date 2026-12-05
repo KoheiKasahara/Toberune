@@ -101,7 +101,9 @@ jobs:
 
       - name: Measure input to displayed result in Windows WebView2
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: node tests/performance/windows-search.mjs
+        run: |
+          python -m pip install --disable-pip-version-check pywinauto==0.6.9 mss==10.1.0
+          python -X utf8 tests/performance/windows-search.py
 
       - name: Save requested Windows executable
         if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')
