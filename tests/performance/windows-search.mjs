@@ -1,3 +1,6 @@
+/* global window, document, requestAnimationFrame, setTimeout, clearTimeout, performance */
+import process from 'node:process'
+import console from 'node:console'
 import { chromium } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile } from 'node:fs/promises'
@@ -25,6 +28,7 @@ try {
   browser = await chromium.connectOverCDP('http://127.0.0.1:' + port)
   const context = browser.contexts()[0]
   const page = context.pages()[0] ?? await context.waitForEvent('page')
+  page.setDefaultTimeout(30000)
   const input = page.locator('#search')
   await input.waitFor()
   await page.evaluate(async () => {

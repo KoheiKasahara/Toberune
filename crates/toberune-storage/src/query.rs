@@ -82,7 +82,7 @@ impl Store {
             predicates.push("item_search MATCH ?");
             values.push(indexed_terms.join(" AND ").into());
         }
-        let filter = if predicates.is_empty() {
+        let mut filter = if predicates.is_empty() {
             String::new()
         } else {
             format!(" WHERE {}", predicates.join(" AND "))
@@ -93,6 +93,16 @@ impl Store {
             .query_row(params_from_iter(&values), |row| row.get(0))?;
         let mut items = Vec::new();
         if query.limit > 0 && u64::from(query.offset) < total {
+            // If every item matched the FTS query, the ordered items index already
+            // describes the result. Avoid joining and sorting every posting for a page.
+            if count_source == "item_search" && total > u64::from(query.limit) {
+                let registered: u64 = tx.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))?;
+                if total == registered {
+                    page_source = "items";
+                    filter.clear();
+                    values.clear();
+                }
+            }
             let sort_column = match query.sort {
                 SortKey::Manual => "position",
                 SortKey::Name => "name_key",
