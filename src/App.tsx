@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
-import { api, defaultSettings, kindLabels } from './api'
+import { api, kindLabels } from './api'
 import type { Folder, Item, ItemKind, ListQuery, Settings, SortKey } from './api'
-import { showResidentWindow } from './resident'
+import { showResidentWindow } from './resident/navigation'
 import { describeError, LaunchConfirmation, useLaunchItem } from './resident/launch'
 import { Sidebar, sections } from './components/Sidebar'
 import type { Location } from './components/Sidebar'
@@ -23,20 +23,20 @@ type Menu = ({ type: 'items'; item: Item; ids: string[] } | { type: 'folder'; fo
 const home: Location = { scope: 'all', folderId: null }
 const sorts: Record<SortKey, string> = { manual: '手動順', name: '名前順', kind: '種別順', target: 'リンク先順', tags: 'タグ順' }
 
-export default function App() {
+type ManagerState = { settings: Settings; revision: number; onSettings: (next: Settings) => void }
+
+export default function App(props: ManagerState) {
   if (api.mode === 'unavailable') return <main className="unavailable">
     <h1>Toberune</h1><p>この画面はデスクトップアプリで開いてください。</p>
   </main>
-  return <Manager />
+  return <Manager {...props} />
 }
 
-function Manager() {
+function Manager({ settings, revision, onSettings }: ManagerState) {
   const [folders, setFolders] = useState<Folder[]>([])
   const [location, setLocation] = useState<Location>(home)
   const [search, setSearch] = useState('')
   const [kind, setKind] = useState<ItemKind | ''>('')
-  const [settings, setSettings] = useState<Settings>({ ...defaultSettings })
-  const [revision, setRevision] = useState(0)
   const [total, setTotal] = useState(0)
   const [count, setCount] = useState(0)
   const [selection, select] = useState(new Set<string>())
@@ -68,7 +68,7 @@ function Manager() {
   useEffect(() => () => clearTimeout(timer.current), [])
   const closeMenu = useCallback(() => setMenu(null), [])
   const closePanel = useCallback(() => setPanel(null), [])
-  const refresh = useCallback(() => { setMenu(null); setRevision(value => value + 1) }, [])
+  useEffect(() => { setMenu(null) }, [revision])
   useEffect(() => {
     const snapshot = latestSelection.current
     if (!snapshot.size) return
@@ -80,35 +80,25 @@ function Manager() {
     return () => { cancelled = true }
   }, [query, revision, onError])
 
+  // Share the first unfiltered page's count with the footer. A count-only
+  // request is needed only while the collection is showing a filtered view.
+  const unfiltered = query.scope === 'all' && !query.text && !query.kind
+  const updateCount = useCallback((value: number) => {
+    setCount(value)
+    if (unfiltered) setTotal(value)
+  }, [unfiltered])
+  useEffect(() => {
+    if (unfiltered) return
+    let current = true
+    void api.list({ limit: 0 }).then(page => {
+      if (current) setTotal(page.total)
+    }).catch(cause => { if (current) onError(cause) })
+    return () => { current = false }
+  }, [unfiltered, revision, onError])
   useEffect(() => {
     let current = true
-    let latestSettings = 0
-    const removers: (() => void)[] = []
-    function receiveSettings() {
-      const version = ++latestSettings
-      void api.getSettings().then(value => {
-        if (current && version === latestSettings) setSettings(value)
-      }).catch(error => { if (current) onError(error) })
-    }
-    async function listen() {
-      const subscriptions = await Promise.allSettled([
-        api.onChange(refresh), api.onSettingsChange(receiveSettings),
-      ])
-      for (const subscription of subscriptions) {
-        if (subscription.status === 'rejected') { if (current) onError(subscription.reason) }
-        else if (current) removers.push(subscription.value)
-        else subscription.value()
-      }
-      if (current) { receiveSettings(); refresh() }
-    }
-    void listen()
-    return () => { current = false; for (const remove of removers) remove() }
-  }, [refresh, onError])
-  useEffect(() => {
-    let current = true
-    void Promise.all([api.folders(), api.list({ limit: 0 })]).then(([tree, page]) => {
+    void api.folders().then(tree => {
       if (!current) return
-      setTotal(page.total)
       setFolders(tree)
       if (currentFolder && !tree.some(folder => folder.id === currentFolder)) {
         setLocation(home)
@@ -119,7 +109,7 @@ function Manager() {
   }, [revision, currentFolder, onError])
 
   function saveSettings(patch: Partial<Settings>) {
-    const update = writes.current.then(async () => { setSettings(await api.updateSettings(patch)) })
+    const update = writes.current.then(async () => { onSettings(await api.updateSettings(patch)) })
     writes.current = update.catch(() => {})
     return update
   }
@@ -352,7 +342,7 @@ function Manager() {
           </select>
         </div>
         <ItemCollection key={JSON.stringify([query, settings.view])} ref={collection}
-          query={query} revision={revision} selection={selection} select={select} settings={settings} onCount={setCount}
+          query={query} revision={revision} selection={selection} select={select} settings={settings} onCount={updateCount}
           onSort={applySort} onResize={(key, width) => saveSettings({ columnWidths: { [key]: width } })}
           onLaunch={launch.request} onFavorite={item => { void toggleFavorite(item).catch(onError) }}
           onEdit={item => setPanel({ type: 'edit', item })}

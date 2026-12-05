@@ -4,5 +4,7 @@ import { ResidentRoot } from './resident'
 import './styles/app.css'
 
 createRoot(document.getElementById('root')!).render(
-  <ResidentRoot><App /></ResidentRoot>,
+  <ResidentRoot>{(settings, revision, onSettings) =>
+    <App settings={settings} revision={revision} onSettings={onSettings} />
+  }</ResidentRoot>,
 )
