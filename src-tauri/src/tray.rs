@@ -16,12 +16,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             windows::dispatch(app,move |app| if id=="exit" { windows::exit(app) } else { windows::show(app,&id) });
         })
         .on_tray_icon_event(|tray,event| {
-            match event {
-                TrayIconEvent::Enter { .. } => windows::tray_hover(tray.app_handle(), true),
-                TrayIconEvent::Leave { .. } => windows::tray_hover(tray.app_handle(), false),
-                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } =>
-                    windows::dispatch(tray.app_handle(), |app| windows::show(app, "main")),
-                _ => {}
+            if matches!(event,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}) {
+                windows::dispatch(tray.app_handle(),|app| windows::show(app,"main"));
             }
         }).build(app)?;
     Ok(())

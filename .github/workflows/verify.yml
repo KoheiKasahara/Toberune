@@ -112,7 +112,9 @@ jobs:
           python -X utf8 tests/performance/windows-search.py --records ${{ inputs.records || '100000' }}
       - name: Measure 100-item list and tray returns
         if: github.event_name == 'workflow_dispatch' && inputs.records == '100'
-        run: ./tests/performance/windows-smoke.ps1 -Executable target/release/toberune.exe -MeasureIdle
+        run: |
+          ./tests/performance/windows-smoke.ps1 -Executable target/release/toberune.exe -MeasureIdle
+          python -X utf8 tests/performance/windows-tray-click.py
 
       - name: Save requested Windows executable
         if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')

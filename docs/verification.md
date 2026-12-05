@@ -94,6 +94,25 @@ Windows Server 2025 x64 の GitHub ホストランナーでリリース版を比
 
 起動1秒・復帰200 ms・一覧200 MBの目標は引き続き超過した。最終版の一覧のWorking Setの内訳は本体34.7 MiB、WebView2の6プロセス合計292.8 MiB。トレイ収納でWebView2を解放し、本体1プロセスになった。復帰時にはWebView2を再生成する。ランナー間の変動があるため、起動・復帰の安定した短縮は確認できていない。Windowsの画像回帰8画面とE2E 16件に合格し、完全表示行数は承認HTMLと同じ24行・28行だった。[最終版のWindows画面回帰](https://github.com/KoheiKasahara/Toberune/actions/runs/47569987125/job/145830367676)
 
+### 100件の一覧メモリとトレイ復帰（2026-12-06）
+
+Windows Server 2025 のリリース版で、Webリンク100件を登録し、WebView2を含むプロセスツリーを測定した。通常画面は非操作15秒またはフォーカスを失った時にWebView2のメモリ目標をLowにし、再操作時にNormalに戻す。トレイ収納後30秒は一覧を再利用する。未保存の編集がある場合はその後も保持する。[WebView2のメモリ管理](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/performance)
+
+同一ランナーで変更前、変更後の順に同じ100件のDBを使って各1回測定した。
+
+| 状態 | 変更前のWorking Set | 変更後のWorking Set | Private Bytes（前 → 後） |
+| --- | ---: | ---: | ---: |
+| 一覧を開いて約4秒 | 351.8 MiB | 350.0 MiB | 123.0 → 121.9 MiB |
+| 一覧を表示したまま約24秒待機 | 346.1 MiB | 261.0 MiB | 119.6 → 119.0 MiB |
+| トレイ収納後約4秒 | 31.6 MiB | 273.7 MiB | 5.5 → 119.3 MiB |
+| トレイ収納後約37秒 | 31.7 MiB | 32.4 MiB | 5.5 → 5.6 MiB |
+
+一覧待機時のWorking Setは85.1 MiB（約25%）減少した。表示直後とPrivate Bytesの差は小さく、一覧200 MBの目安には届いていない。短時間収納中はWebView2を保持する分、メモリ使用量が増える。長時間収納後はWebView2が0プロセスになった。2つ目のexeから一覧を呼び出す経路は、短時間収納後531 → 45 ms、長時間収納後437 → 544 msだった。[同一ランナーでのメモリ・第2プロセス復帰の比較](https://github.com/KoheiKasahara/Toberune/actions/runs/47578367847/job/145856881606)
+
+別の同一ランナーで通知領域の実アイコンをクリックし、UI Automationで先頭の登録行が表示領域にあることを検出するまでを各1回測った。収納4秒後は674.5 → 70.6 ms、36秒後は675.4 → 761.5 ms。200 ms目標に達したのは保持中の一覧への復帰。編集中に収納すると35秒後にも同じ未保存テキストに復帰できた。[実クリックと下書きの確認](https://github.com/KoheiKasahara/Toberune/actions/runs/47578332785/job/145856772348)
+
+手動CIの `records=100` で、100件検索の後にメモリと復帰を測定する。10万件の画面検索は `records=100000` または夜間CIで実行する。[製品ビルド・Windows画面回帰](https://github.com/KoheiKasahara/Toberune/actions/runs/47576487654)
+
 ## Windows での受入確認
 
 常駐メモリは、本体と子孫のWebView2プロセスを合計したPrivate BytesとWorking Setを別々に記録する。CPUは1コアを100%として2秒間の差分を取る。CIの起動・復帰時間にはUI Automationが一覧の「すべて」を検出するまでの時間を含む。
