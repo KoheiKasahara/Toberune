@@ -33,7 +33,7 @@ with sqlite3.connect(path) as db:
         memo = "設計仕様" if index % 23 == 0 else "議事録"
         tag, alias = f"分類{index % 40:02}", "索引" + n
         return (name, target, memo, f'["{tag}"]', f'["{alias}"]', index % 7 == 0,
-                index, name, target, tag, "\n".join((name, target, memo, tag, alias)))
+                index, name, target, tag, "\x1f".join((name, target, memo, tag, alias)))
     db.executemany("""INSERT INTO items(name,target,kind,memo,tags,aliases,favorite,position,
                    name_key,target_key,tags_key,search_text) VALUES(?,?,'web',?,?,?,?,?,?,?,?,?)""",
                    (fixture(i) for i in range(100000)))
@@ -59,12 +59,15 @@ def wait_text(window, name):
     end = time.monotonic() + 15
     while time.monotonic() < end:
         nodes = window.descendants(title=name)
+        if not nodes and name.endswith(" 件"):
+            nodes = window.descendants(title=name.removesuffix(" 件"))
         for node in reversed(nodes):
             rect = node.rectangle()
             if rect.width() > 0 and rect.height() > 0:
                 return rect
         time.sleep(0.025)
-    raise RuntimeError(f"Accessible result missing: {name}")
+    visible = [(node.element_info.control_type, node.window_text()) for node in window.descendants() if node.window_text()]
+    raise RuntimeError(f"Accessible result missing: {name}, UI={visible[:65]}")
 
 app = subprocess.Popen([exe])
 try:
@@ -78,8 +81,8 @@ try:
     if owner != app.pid:
         raise RuntimeError("Benchmark window belongs to a different process")
     count_rect = wait_text(window, "100000 件")
-    first_rect = wait_text(window, "業務資料 000000")
-    second_rect = wait_text(window, "業務資料 000001")
+    first_rect = wait_text(window, "Web 業務資料 000000")
+    second_rect = wait_text(window, "Web 業務資料 000001")
     def region(left, top, right, bottom):
         return dict(left=left, top=top, width=right-left, height=bottom-top)
     count_area = region(count_rect.left, count_rect.top, count_rect.right, count_rect.bottom)
@@ -91,7 +94,7 @@ try:
         for term, count, name in cases:
             paste(window, term)
             wait_text(window, f"{count} 件")
-            wait_text(window, "業務資料 " + name)
+            wait_text(window, "Web 業務資料 " + name)
             time.sleep(0.15)
             expected[term] = pixels()
         if len(set(expected.values())) != len(cases):
