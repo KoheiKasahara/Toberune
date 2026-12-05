@@ -66,6 +66,14 @@ GitHub ActionsのWindows x64ランナーでリリース版を起動した。WebV
 
 2026-12-05の `abd3da2` では、起動3,820 ms、トレイからの再表示558 ms、一覧107.5 MiB／327.5 MiB、トレイ5.6 MiB／32.4 MiB（順にPrivate BytesとWorking Set）だった。10万件の全件一致のp95は同じコミットの2回の計測で33.029 msと61.779 msだった。起動・再表示・一覧のWorking Setは引き続き暫定目標を超え、全件一致の検索時間にもばらつきがある。[手動実行ログ](https://github.com/KoheiKasahara/Toberune/actions/runs/47465567143/job/145501372309) · [同日の夜間実行ログ](https://github.com/KoheiKasahara/Toberune/actions/runs/47458822308/job/145478969612)
 
+### 起動処理の軽量化と10万件の画面計測
+
+- 通常画面は保存済みの設定と更新購読を準備してから一覧を取得する。設定取得・更新購読を常駐画面と共用し、全件表示のフッター件数には一覧を再利用する。先読みを96件から64件に減らし、広い画面では必要な件数を追加する。
+- 高速検索・設定・フロートは必要なときだけ読み込む。トレイ収納時のWebView破棄と未保存フォームの保持は従来どおり。WebView2ランタイム自体の削減は別途計測する。
+- Windows CIの `windows-smoke.ps1` は起動・2つ目のEXEによる一覧復帰・Working Setを従来どおり採取し、一覧が開いた状態でのホットキー入力から高速検索欄が使えるまでを別項目で出力する。トレイアイコンをクリックする時間ではない。
+- `node tests/performance/windows-list.mjs target/release/toberune.exe` は GitHub ホストの Windows CI 専用。空の検証環境に合成リンク10万件を入れ、実際のWebView2・Tauri IPC・SQLiteで計測する。検索3条件につき3回ウォームアップ、21回測定。入力イベントから該当行と件数が更新された後の2回目の描画フレームまでを計る。GPUが表示を完了した瞬間の実測ではない。
+- 旧記録は別ランナーでの参考値。変更後はPRのWindows CIログを確認し、単発の差から目標達成や恒常的な改善とは判断しない。
+
 ## Windows での受入確認
 
 常駐メモリは、本体と子孫のWebView2プロセスを合計したPrivate BytesとWorking Setを別々に記録する。CPUは1コアを100%として2秒間の差分を取る。CIの起動・復帰時間にはUI Automationが一覧の「すべて」を検出するまでの時間を含む。

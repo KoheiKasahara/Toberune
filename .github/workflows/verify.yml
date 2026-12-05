@@ -95,6 +95,9 @@ jobs:
       - run: cargo build --locked --release -p toberune --features custom-protocol
       - run: cargo test --locked --release -p toberune-platform -p toberune
       - run: ./tests/performance/windows-smoke.ps1 -Executable target/release/toberune.exe
+      - name: Measure native search render latency (100,000 items)
+        if: github.event_name != 'push'
+        run: node tests/performance/windows-list.mjs target/release/toberune.exe
       - name: Measure Windows SQLite search latency
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')
         run: cargo run --locked --release -p toberune-storage --example performance
