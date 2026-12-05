@@ -151,6 +151,20 @@ fn paged_order_sorting_and_relative_moves_use_stable_siblings() {
 }
 
 #[test]
+fn full_text_pages_remain_ordered_when_a_query_stops_matching_every_item() {
+    let mut db = Store::in_memory().unwrap();
+    let items = db.create_items(&[draft("shared B", None), draft("shared A", None), draft("shared C", None)]).unwrap();
+    let page = ListQuery { limit: 1, offset: 1, sort: SortKey::Name, descending: true, ..find("shared") };
+    let matches = db.list(&page).unwrap();
+    assert_eq!(matches.total, 3);
+    assert_eq!(matches.items, [items[0].clone()]);
+
+    // This row would displace B on the same descending page if the filter were dropped.
+    db.create_item(&draft("zzzz", None)).unwrap();
+    assert_eq!(db.list(&page).unwrap(), matches);
+}
+
+#[test]
 fn partial_or_stale_batches_roll_back_including_the_order_and_search_index() {
     let mut db = Store::in_memory().unwrap();
     let a = db.create_item(&draft("original", None)).unwrap();

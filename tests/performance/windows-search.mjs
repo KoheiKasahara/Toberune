@@ -3,7 +3,8 @@ import process from 'node:process'
 import console from 'node:console'
 import { chromium } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,20 +13,23 @@ import { setTimeout as delay } from 'node:timers/promises'
 if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
     process.env.RUNNER_ENVIRONMENT !== 'github-hosted') throw Error('Requires a fresh hosted Windows runner')
 const profile = await mkdtemp(path.join(tmpdir(), 'toberune-webview-'))
+const socket = createServer()
+await new Promise((resolve, reject) => socket.once('error', reject).listen(0, '127.0.0.1', resolve))
+const { port } = socket.address()
+await new Promise(resolve => socket.close(resolve))
+const endpoint = 'http://127.0.0.1:' + port
 const app = spawn(path.resolve('target/release/toberune.exe'), [], {
-  env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0' },
+  env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
 })
 let browser
 try {
-  let port
-  for (let i = 0; i < 300 && !port; i++) {
+  for (let attempt = 0; attempt < 300; attempt++) {
     if (app.exitCode !== null) throw Error('Application exited during startup')
-    try { port = Number((await readFile(path.join(profile, 'EBWebView', 'DevToolsActivePort'), 'utf8')).split(/\r?\n/)[0]) }
-    catch (error) { if (error.code !== 'ENOENT') throw error }
-    if (!port) await delay(100)
+    const response = await fetch(endpoint + '/json/version').catch(() => null)
+    if (response?.ok) break
+    await delay(100)
   }
-  if (!port) throw Error('WebView2 debugging port did not become ready')
-  browser = await chromium.connectOverCDP('http://127.0.0.1:' + port)
+  browser = await chromium.connectOverCDP(endpoint, { timeout: 10000 })
   const context = browser.contexts()[0]
   const page = context.pages()[0] ?? await context.waitForEvent('page')
   page.setDefaultTimeout(30000)

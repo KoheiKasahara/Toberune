@@ -175,17 +175,17 @@ export function ResidentRoot() {
       {managerReady && <App settings={activeSettings} revision={revision} onSettings={acceptSettings} />}
     </div>}
     <Suspense fallback={null}>
-    {showSettings && <div hidden={route !== 'settings'}>
-      <div className="resident-host" data-window="settings" data-runtime={api.mode}>
-        {settings ? <SettingsWindow settings={settings} onClose={dismissSettings} onSaved={acceptSettings} /> : <div role="status">設定を読み込み中…</div>}
-      </div>
-    </div>}
-    {route !== 'main' && route !== 'settings' && <div className="resident-host" data-window={route} data-runtime={api.mode}>
-      {route === 'quick' && <QuickSearch key={showEpoch} revision={revision} />}
-      {route === 'float' && (settings || settingsError) && <FloatWindow key={`${activeSettings.floatMode}-${showEpoch}`}
-        mode={activeSettings.floatMode} revision={revision} notices={notices} />}
-      {(route === 'tray' || route === 'exit') && <BrowserTray exited={route === 'exit'} settings={activeSettings} />}
-    </div>}
+      {showSettings && <div hidden={route !== 'settings'}>
+        <div className="resident-host" data-window="settings" data-runtime={api.mode}>
+          {settings ? <SettingsWindow settings={settings} onClose={dismissSettings} onSaved={acceptSettings} /> : <div role="status">設定を読み込み中…</div>}
+        </div>
+      </div>}
+      {route !== 'main' && route !== 'settings' && <div className="resident-host" data-window={route} data-runtime={api.mode}>
+        {route === 'quick' && <QuickSearch key={showEpoch} revision={revision} />}
+        {route === 'float' && (settings || settingsError) && <FloatWindow key={`${activeSettings.floatMode}-${showEpoch}`}
+          mode={activeSettings.floatMode} revision={revision} notices={notices} />}
+        {(route === 'tray' || route === 'exit') && <BrowserTray exited={route === 'exit'} settings={activeSettings} />}
+      </div>}
     </Suspense>
     {route !== 'float' && notices}
   </>
