@@ -38,6 +38,10 @@ async function listen<T>(name: string, handler: (payload: T) => void): Promise<U
   try { return await bridge().event.listen<T>(name, ({ payload }) => handler(payload)) }
   catch (error) { throw asError(error) }
 }
+/** An optional runtime hint. Unsupported runtimes retain their normal memory policy. */
+export function setMainIdle(idle: boolean) {
+  return command<void>('set_main_idle', { idle })
+}
 export function createDesktopApi(): LauncherApi {
   return {
     mode: hasDesktopHost() ? 'desktop' : 'unavailable',

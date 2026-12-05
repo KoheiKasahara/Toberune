@@ -1,17 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import App from '../App'
 import { api, defaultSettings } from '../api'
 import type { Settings, Unsubscribe, WindowKind } from '../api'
-import { FloatWindow } from './FloatWindow'
 import { matchesAccelerator } from './hotkey'
 import { describeError } from './launch'
 import { closeResidentWindow, noticeEvent, showNotice, showResidentWindow } from './navigation'
 import type { ResidentNotice } from './navigation'
-import { QuickSearch } from './QuickSearch'
-import { SettingsWindow } from './SettingsWindow'
 import './resident.css'
 
-export { showResidentWindow } from './navigation'
+const QuickSearch = lazy(() => import('./QuickSearch').then(module => ({ default: module.QuickSearch })))
+const SettingsWindow = lazy(() => import('./SettingsWindow').then(module => ({ default: module.SettingsWindow })))
+const FloatWindow = lazy(() => import('./FloatWindow').then(module => ({ default: module.FloatWindow })))
 
 type Route = WindowKind | 'exit'
 
@@ -40,7 +39,7 @@ function BrowserTray({ exited, settings }: { exited: boolean; settings: Settings
   </section>
 }
 
-export function ResidentRoot({ children }: { children: ReactNode }) {
+export function ResidentRoot() {
   const [route, setRoute] = useState(currentRoute)
   const [mainVisited, setMainVisited] = useState(route === 'main')
   const [settingsOpen, setSettingsOpen] = useState(route === 'settings')
@@ -48,6 +47,7 @@ export function ResidentRoot({ children }: { children: ReactNode }) {
   const [settingsError, setSettingsError] = useState('')
   const [retry, setRetry] = useState(0)
   const [revision, setRevision] = useState(0)
+  const [subscribed, setSubscribed] = useState(false)
   const [showEpoch, setShowEpoch] = useState(0)
   const [notice, setNotice] = useState<ResidentNotice | null>(null)
   const savedFocus = useRef<Partial<Record<'main' | 'settings', HTMLElement>>>({})
@@ -104,7 +104,12 @@ export function ResidentRoot({ children }: { children: ReactNode }) {
       }
     }
     void attach(api.onSettingsChange(() => void refreshSettings())).then(() => { if (live) void refreshSettings() })
-    void attach(api.onChange(() => { if (live) setRevision(value => value + 1) }))
+    void attach(api.onChange(() => { if (live) setRevision(value => value + 1) })).then(() => {
+      if (!live) return
+      setSubscribed(true)
+      // A retry may have missed a data change while replacing its listener.
+      if (retry) setRevision(value => value + 1)
+    })
     void attach(api.onWindowShown(kind => {
       if (live && kind === currentRoute()) {
         if (kind !== 'settings') setShowEpoch(value => value + 1)
@@ -163,22 +168,28 @@ export function ResidentRoot({ children }: { children: ReactNode }) {
       <span>{notice.text}</span><button aria-label="通知を閉じる" onClick={() => setNotice(null)}>×</button>
     </div>}
   </> : null
+  function acceptSettings(next: Settings) {
+    settingsRequest.current++
+    setSettings(next)
+  }
+  const managerReady = api.mode === 'unavailable' || subscribed && (settings || settingsError)
   return <>
-    {showManager && <div className="resident-manager-host" hidden={route !== 'main'}>{children}</div>}
-    {showSettings && <div hidden={route !== 'settings'}>
-      <div className="resident-host" data-window="settings" data-runtime={api.mode}>
-        {settings ? <SettingsWindow settings={settings} onClose={dismissSettings} onSaved={next => {
-          settingsRequest.current++
-          setSettings(next)
-        }} /> : <div role="status">設定を読み込み中…</div>}
-      </div>
+    {showManager && <div className="resident-manager-host" hidden={route !== 'main'}>
+      {managerReady && <App settings={activeSettings} revision={revision} onSettings={acceptSettings} />}
     </div>}
-    {route !== 'main' && route !== 'settings' && <div className="resident-host" data-window={route} data-runtime={api.mode}>
-      {route === 'quick' && <QuickSearch key={showEpoch} revision={revision} />}
-      {route === 'float' && (settings || settingsError) && <FloatWindow key={`${activeSettings.floatMode}-${showEpoch}`}
-        mode={activeSettings.floatMode} revision={revision} notices={notices} />}
-      {(route === 'tray' || route === 'exit') && <BrowserTray exited={route === 'exit'} settings={activeSettings} />}
-    </div>}
+    <Suspense fallback={null}>
+      {showSettings && <div hidden={route !== 'settings'}>
+        <div className="resident-host" data-window="settings" data-runtime={api.mode}>
+          {settings ? <SettingsWindow settings={settings} onClose={dismissSettings} onSaved={acceptSettings} /> : <div role="status">設定を読み込み中…</div>}
+        </div>
+      </div>}
+      {route !== 'main' && route !== 'settings' && <div className="resident-host" data-window={route} data-runtime={api.mode}>
+        {route === 'quick' && <QuickSearch key={showEpoch} revision={revision} />}
+        {route === 'float' && (settings || settingsError) && <FloatWindow key={`${activeSettings.floatMode}-${showEpoch}`}
+          mode={activeSettings.floatMode} revision={revision} notices={notices} />}
+        {(route === 'tray' || route === 'exit') && <BrowserTray exited={route === 'exit'} settings={activeSettings} />}
+      </div>}
+    </Suspense>
     {route !== 'float' && notices}
   </>
 }
