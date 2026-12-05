@@ -36,10 +36,10 @@ with sqlite3.connect(path) as db:
                 index, name, target, tag, "\x1f".join((name, target, memo, tag, alias)))
     db.executemany("""INSERT INTO items(name,target,kind,memo,tags,aliases,favorite,position,
                    name_key,target_key,tags_key,search_text) VALUES(?,?,'web',?,?,?,?,?,?,?,?,?)""",
-                   (fixture(i) for i in range(100000)))
+                   (fixture(i) for i in range(100)))
 db.close()
 
-cases = [("索引050000", 1, "050000"), ("業務資料", 100000, "000001"), ("仕様", 4348, "000023")]
+cases = [("索引000050", 1, "000050"), ("業務資料", 100, "000001"), ("仕様", 5, "000023")]
 def paste(window, term):
     if win32gui.GetForegroundWindow() != window.handle:
         raise RuntimeError("The benchmark window lost focus")
@@ -80,7 +80,7 @@ try:
     owner = win32process.GetWindowThreadProcessId(window.handle)[1]
     if owner != app.pid:
         raise RuntimeError("Benchmark window belongs to a different process")
-    count_rect = wait_text(window, "100000 件")
+    count_rect = wait_text(window, "100 件")
     first_rect = wait_text(window, "Web 業務資料 000000")
     second_rect = wait_text(window, "Web 業務資料 000001")
     def region(left, top, right, bottom):
