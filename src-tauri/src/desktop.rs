@@ -20,6 +20,7 @@ pub struct AppState {
     pub shortcut: Mutex<Option<Shortcut>>,
     pub update_gate: Mutex<()>,
     pub window_gate: Mutex<()>,
+    pub tray_visit: std::sync::atomic::AtomicUsize,
     pub hidden_main_since: Mutex<Option<std::time::Instant>>,
     pub main_editing: AtomicBool,
     pub notice: Mutex<Option<String>>,
@@ -42,7 +43,7 @@ fn setup(app: &AppHandle) -> Result<(),Box<dyn std::error::Error>> {
     app.manage(AppState {
         store:Mutex::new(store),prefs:Mutex::new(prefs.clone()),shortcut:Mutex::default(),
         update_gate:Mutex::default(),window_gate:Mutex::default(),main_editing:AtomicBool::new(false),notice:Mutex::default(),
-        hidden_main_since:Mutex::default(), confirmations:Mutex::default(),icons:Mutex::default(),icon_worker:tokio::sync::Semaphore::new(1),geometry_events:tx,
+        tray_visit:Default::default(), hidden_main_since:Mutex::default(), confirmations:Mutex::default(),icons:Mutex::default(),icon_worker:tokio::sync::Semaphore::new(1),geometry_events:tx,
     });
     tray::create(app)?;
     geometry::watch(app.clone(),rx);

@@ -81,6 +81,44 @@ fn tray(app: &AppHandle) -> NativeResult<()> {
     first_error.map_or(Ok(()), Err)
 }
 
+fn create_hidden(app: &AppHandle, kind: &str, title: &str, prefs: &Settings) -> NativeResult<WebviewWindow> {
+    let url = WebviewUrl::App(format!("index.html?window={kind}").into());
+    let win = WebviewWindowBuilder::new(app,kind,url)
+        .title(title).visible(false).decorations(matches!(kind,"settings"|"quick"))
+        .resizable(kind!="float").skip_taskbar(matches!(kind,"float"|"quick"))
+        .always_on_top(kind=="quick" || kind=="float" && prefs.always_on_top).shadow(kind!="float")
+        .on_navigation(|url| matches!((url.scheme(),url.host_str()),("tauri",Some("localhost"))|("http",Some("tauri.localhost"))) ||
+            (!cfg!(feature="custom-protocol") && url.scheme()=="http" && url.host_str()==Some("localhost") && url.port()==Some(1420)))
+        .on_new_window(|_,_| NewWindowResponse::Deny).build().map_err(failure)?;
+    if let Err(e) = geometry::restore(app,&win,&prefs.float_mode) {
+        let _ = win.destroy();
+        return Err(e);
+    }
+    Ok(win)
+}
+
+// After a long tray stay, use the pointer's approach to start WebView creation.
+// Crossing the icon briefly, or opening another window, cancels the preparation.
+pub fn tray_hover(app: &AppHandle, entered: bool) {
+    let state = app.state::<AppState>();
+    let visit = state.tray_visit.fetch_add(1, Ordering::Relaxed) + 1;
+    if !entered { return; }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        let _ = blocking(move || {
+            let state = app.state::<AppState>();
+            let _transition = locked(&state.window_gate)?;
+            if state.tray_visit.load(Ordering::Relaxed) == visit && app.webview_windows().is_empty() {
+                let prefs = locked(&state.prefs)?.clone();
+                create_hidden(&app, "main", "Toberune", &prefs)?;
+                retain_main(&app)?;
+            }
+            Ok(())
+        }).await;
+    });
+}
+
 fn open(app: &AppHandle, kind: &str, prefs: &Settings) -> NativeResult<()> {
     let title = match kind {
         "main"=>"Toberune", "quick"=>"高速検索 — Toberune", "float"=>"フロート — Toberune", "settings"=>"設定 — Toberune",
@@ -93,19 +131,7 @@ fn open(app: &AppHandle, kind: &str, prefs: &Settings) -> NativeResult<()> {
         geometry::repair(app,&win)?;
         win
     } else {
-        let url = WebviewUrl::App(format!("index.html?window={kind}").into());
-        let win = WebviewWindowBuilder::new(app,kind,url)
-            .title(title).visible(false).decorations(matches!(kind,"settings"|"quick"))
-            .resizable(kind!="float").skip_taskbar(matches!(kind,"float"|"quick"))
-            .always_on_top(kind=="quick" || kind=="float" && prefs.always_on_top).shadow(kind!="float")
-            .on_navigation(|url| matches!((url.scheme(),url.host_str()),("tauri",Some("localhost"))|("http",Some("tauri.localhost"))) ||
-                (!cfg!(feature="custom-protocol") && url.scheme()=="http" && url.host_str()==Some("localhost") && url.port()==Some(1420)))
-            .on_new_window(|_,_| NewWindowResponse::Deny).build().map_err(failure)?;
-        if let Err(e) = geometry::restore(app,&win,&prefs.float_mode) {
-            let _ = win.destroy();
-            return Err(e);
-        }
-        win
+        create_hidden(app, kind, title, prefs)?
     };
     window.show().map_err(failure)?;
     if kind == "main" { *locked(&app.state::<AppState>().hidden_main_since)? = None; }
