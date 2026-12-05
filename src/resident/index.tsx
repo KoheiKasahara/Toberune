@@ -105,7 +105,10 @@ export function ResidentRoot() {
     }
     void attach(api.onSettingsChange(() => void refreshSettings())).then(() => { if (live) void refreshSettings() })
     void attach(api.onChange(() => { if (live) setRevision(value => value + 1) })).then(() => {
-      if (live) setSubscribed(true)
+      if (!live) return
+      setSubscribed(true)
+      // A retry may have missed a data change while replacing its listener.
+      if (retry) setRevision(value => value + 1)
     })
     void attach(api.onWindowShown(kind => {
       if (live && kind === currentRoute()) {

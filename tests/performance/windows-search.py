@@ -90,6 +90,12 @@ try:
     with mss() as screen:
         def pixels():
             return screen.grab(count_area).rgb, screen.grab(names_area).rgb
+        capture_ms = []
+        for _ in range(21):
+            start = time.perf_counter()
+            pixels()
+            capture_ms.append((time.perf_counter() - start) * 1000)
+        print(f"Two-region screen capture medianMs={median(capture_ms):.2f}")
         expected = {}
         for term, count, name in cases:
             paste(window, term)
