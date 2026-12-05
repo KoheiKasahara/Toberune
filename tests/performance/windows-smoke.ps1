@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Executable)
+param([Parameter(Mandatory)][string]$Executable, [switch]$MeasureIdle)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -173,14 +173,7 @@ function Test-GlobalQuickSearch($App, [IntPtr]$MainWindow) {
     Write-Output 'globalHotkey=Ctrl+Alt+Space quickSearchInput=visible escape=closed'
 }
 
-$watch = [Diagnostics.Stopwatch]::StartNew()
-$app = Start-Process -FilePath $exePath -PassThru
-try {
-    $opened = Wait-ForList $app $watch
-    $handle = $opened.handle
-    Write-Output "coldListMs=$($opened.listMs) firstVisibleWindowMs=$($opened.visibleMs) exeBytes=$((Get-Item -LiteralPath $exePath).Length)"
-    Start-Sleep -Seconds 2
-    Measure-Resources $app 'main'
+function Test-TrayReturn($app, $handle, $TraySeconds) {
     # Exercise the same native close event as the title bar.
     if (-not [ToberuneSmokeWindow]::PostMessage($handle, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)) {
         throw 'Could not post WM_CLOSE.'
@@ -190,19 +183,36 @@ try {
         Start-Sleep -Milliseconds 25
     }
     if ($app.HasExited -or [ToberuneSmokeWindow]::IsWindowVisible($handle)) { throw 'Default close-to-tray failed.' }
-    Start-Sleep -Seconds 2
-    Measure-Resources $app 'tray'
-    $watch.Restart()
+    Start-Sleep -Seconds $TraySeconds
+    Measure-Resources $app "tray-${TraySeconds}s" | Out-Host
+    $watch = [Diagnostics.Stopwatch]::StartNew()
     $second = Start-Process -FilePath $exePath -PassThru
     try {
         $restored = Wait-ForList $app $watch
-        Write-Output "secondInstanceToListMs=$($restored.listMs) restoredVisibleWindowMs=$($restored.visibleMs)"
+        Write-Host "secondInstanceToListMs=$($restored.listMs) restoredVisibleWindowMs=$($restored.visibleMs)"
         if (-not $second.WaitForExit(10000)) { throw 'The second instance stayed resident.' }
     } finally {
         if (-not $second.HasExited) { $second.Kill() }
         $second.Dispose()
     }
-    Test-GlobalQuickSearch $app $restored.handle
+    return $restored.handle
+}
+
+$watch = [Diagnostics.Stopwatch]::StartNew()
+$app = Start-Process -FilePath $exePath -PassThru
+try {
+    $opened = Wait-ForList $app $watch
+    $handle = $opened.handle
+    Write-Output "coldListMs=$($opened.listMs) firstVisibleWindowMs=$($opened.visibleMs) exeBytes=$((Get-Item -LiteralPath $exePath).Length)"
+    Start-Sleep -Seconds 2
+    Measure-Resources $app 'main'
+    if ($MeasureIdle) {
+        Start-Sleep -Seconds 18
+        Measure-Resources $app 'main-idle'
+    }
+    $handle = Test-TrayReturn $app $handle 2
+    if ($MeasureIdle) { $handle = Test-TrayReturn $app $handle 35 }
+    Test-GlobalQuickSearch $app $handle
 } finally {
     if (-not $app.HasExited) { $app.Kill() }
     $app.Dispose()

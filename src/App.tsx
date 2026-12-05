@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { MouseEvent } from 'react'
 import { api, kindLabels } from './api'
 import type { Folder, Item, ItemKind, ListQuery, Settings, SortKey } from './api'
+import { setMainIdle } from './api/desktop'
 import { showResidentWindow } from './resident/navigation'
 import { describeError, LaunchConfirmation, useLaunchItem } from './resident/launch'
 import { Sidebar, sections } from './components/Sidebar'
@@ -37,6 +38,29 @@ export default function App(props: ManagerProps) {
 }
 
 function Manager({ settings, revision, onSettings }: ManagerProps) {
+  useEffect(() => {
+    if (api.mode !== 'desktop') return
+    let idle = false
+    let timer: ReturnType<typeof setTimeout>
+    function hint(next: boolean) {
+      if (idle === next) return
+      idle = next
+      void setMainIdle(next).catch(() => {})
+    }
+    function activity() {
+      clearTimeout(timer)
+      if (document.hidden || !document.hasFocus()) { hint(true); return }
+      hint(false)
+      timer = setTimeout(() => hint(true), 15000)
+    }
+    const events = ['pointerdown', 'pointermove', 'wheel', 'keydown', 'input', 'focus', 'blur', 'visibilitychange']
+    for (const event of events) window.addEventListener(event, activity, true)
+    activity()
+    return () => {
+      clearTimeout(timer)
+      for (const event of events) window.removeEventListener(event, activity, true)
+    }
+  }, [])
   const [folders, setFolders] = useState<Folder[]>([])
   const [location, setLocation] = useState<Location>(home)
   const [search, setSearch] = useState('')

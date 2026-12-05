@@ -1,4 +1,5 @@
 """Measure the release app on a disposable interactive Windows Actions runner."""
+import argparse
 import os
 import sqlite3
 import subprocess
@@ -15,6 +16,9 @@ import win32clipboard
 import win32gui
 import win32process
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--records", type=int, choices=[100, 100000], default=100000)
+records = parser.parse_args().records
 exe = Path("target/release/toberune.exe").resolve(strict=True)
 db_dir = Path(os.environ["LOCALAPPDATA"]) / "jp.toberune.launcher"
 db_dir.mkdir(exist_ok=True)
@@ -36,10 +40,11 @@ with sqlite3.connect(path) as db:
                 index, name, target, tag, "\x1f".join((name, target, memo, tag, alias)))
     db.executemany("""INSERT INTO items(name,target,kind,memo,tags,aliases,favorite,position,
                    name_key,target_key,tags_key,search_text) VALUES(?,?,'web',?,?,?,?,?,?,?,?,?)""",
-                   (fixture(i) for i in range(100000)))
+                   (fixture(i) for i in range(records)))
 db.close()
 
-cases = [("索引050000", 1, "050000"), ("業務資料", 100000, "000001"), ("仕様", 4348, "000023")]
+middle = f"{records // 2:06}"
+cases = [("索引" + middle, 1, middle), ("業務資料", records, "000001"), ("仕様", (records + 22) // 23, "000023")]
 def paste(window, term):
     if win32gui.GetForegroundWindow() != window.handle:
         raise RuntimeError("The benchmark window lost focus")
@@ -80,7 +85,7 @@ try:
     owner = win32process.GetWindowThreadProcessId(window.handle)[1]
     if owner != app.pid:
         raise RuntimeError("Benchmark window belongs to a different process")
-    count_rect = wait_text(window, "100000 件")
+    count_rect = wait_text(window, f"{records} 件")
     first_rect = wait_text(window, "Web 業務資料 000000")
     second_rect = wait_text(window, "Web 業務資料 000001")
     def region(left, top, right, bottom):
