@@ -3927,6 +3927,8 @@ dependencies = [
  "toberune-platform",
  "toberune-storage",
  "tokio",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

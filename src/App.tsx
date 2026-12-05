@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
-import { api, defaultSettings, kindLabels } from './api'
+import { api, kindLabels } from './api'
 import type { Folder, Item, ItemKind, ListQuery, Settings, SortKey } from './api'
-import { showResidentWindow } from './resident'
+import { setMainIdle } from './api/desktop'
+import { showResidentWindow } from './resident/navigation'
 import { describeError, LaunchConfirmation, useLaunchItem } from './resident/launch'
 import { Sidebar, sections } from './components/Sidebar'
 import type { Location } from './components/Sidebar'
@@ -23,20 +24,47 @@ type Menu = ({ type: 'items'; item: Item; ids: string[] } | { type: 'folder'; fo
 const home: Location = { scope: 'all', folderId: null }
 const sorts: Record<SortKey, string> = { manual: '手動順', name: '名前順', kind: '種別順', target: 'リンク先順', tags: 'タグ順' }
 
-export default function App() {
+interface ManagerProps {
+  settings: Settings
+  revision: number
+  onSettings(settings: Settings): void
+}
+
+export default function App(props: ManagerProps) {
   if (api.mode === 'unavailable') return <main className="unavailable">
     <h1>Toberune</h1><p>この画面はデスクトップアプリで開いてください。</p>
   </main>
-  return <Manager />
+  return <Manager {...props} />
 }
 
-function Manager() {
+function Manager({ settings, revision, onSettings }: ManagerProps) {
+  useEffect(() => {
+    if (api.mode !== 'desktop') return
+    let idle = false
+    let timer: ReturnType<typeof setTimeout>
+    function hint(next: boolean) {
+      if (idle === next) return
+      idle = next
+      void setMainIdle(next).catch(() => {})
+    }
+    function activity() {
+      clearTimeout(timer)
+      if (document.hidden || !document.hasFocus()) { hint(true); return }
+      hint(false)
+      timer = setTimeout(() => hint(true), 15000)
+    }
+    const events = ['pointerdown', 'pointermove', 'wheel', 'keydown', 'input', 'focus', 'blur', 'visibilitychange']
+    for (const event of events) window.addEventListener(event, activity, true)
+    activity()
+    return () => {
+      clearTimeout(timer)
+      for (const event of events) window.removeEventListener(event, activity, true)
+    }
+  }, [])
   const [folders, setFolders] = useState<Folder[]>([])
   const [location, setLocation] = useState<Location>(home)
   const [search, setSearch] = useState('')
   const [kind, setKind] = useState<ItemKind | ''>('')
-  const [settings, setSettings] = useState<Settings>({ ...defaultSettings })
-  const [revision, setRevision] = useState(0)
   const [total, setTotal] = useState(0)
   const [count, setCount] = useState(0)
   const [selection, select] = useState(new Set<string>())
@@ -68,7 +96,7 @@ function Manager() {
   useEffect(() => () => clearTimeout(timer.current), [])
   const closeMenu = useCallback(() => setMenu(null), [])
   const closePanel = useCallback(() => setPanel(null), [])
-  const refresh = useCallback(() => { setMenu(null); setRevision(value => value + 1) }, [])
+  useEffect(() => { setMenu(null) }, [revision])
   useEffect(() => {
     const snapshot = latestSelection.current
     if (!snapshot.size) return
@@ -80,30 +108,6 @@ function Manager() {
     return () => { cancelled = true }
   }, [query, revision, onError])
 
-  useEffect(() => {
-    let current = true
-    let latestSettings = 0
-    const removers: (() => void)[] = []
-    function receiveSettings() {
-      const version = ++latestSettings
-      void api.getSettings().then(value => {
-        if (current && version === latestSettings) setSettings(value)
-      }).catch(error => { if (current) onError(error) })
-    }
-    async function listen() {
-      const subscriptions = await Promise.allSettled([
-        api.onChange(refresh), api.onSettingsChange(receiveSettings),
-      ])
-      for (const subscription of subscriptions) {
-        if (subscription.status === 'rejected') { if (current) onError(subscription.reason) }
-        else if (current) removers.push(subscription.value)
-        else subscription.value()
-      }
-      if (current) { receiveSettings(); refresh() }
-    }
-    void listen()
-    return () => { current = false; for (const remove of removers) remove() }
-  }, [refresh, onError])
   useEffect(() => {
     let current = true
     void Promise.all([api.folders(), api.list({ limit: 0 })]).then(([tree, page]) => {
@@ -119,7 +123,7 @@ function Manager() {
   }, [revision, currentFolder, onError])
 
   function saveSettings(patch: Partial<Settings>) {
-    const update = writes.current.then(async () => { setSettings(await api.updateSettings(patch)) })
+    const update = writes.current.then(async () => { onSettings(await api.updateSettings(patch)) })
     writes.current = update.catch(() => {})
     return update
   }
