@@ -12,7 +12,7 @@ const HEADER = 27
 const CARD = 71
 const GAP = 12
 const SECTION = 54
-const PAGE = 96
+const PAGE = 64
 const OVERSCAN = 4
 type Group = 'results' | 'favorites'
 type Cursor = { index: number; group: Group; id?: string }
@@ -94,13 +94,18 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
 
   useLayoutEffect(() => {
     const node = host.current!
-    function measure() { setSize({ width: node.clientWidth, height: node.clientHeight }) }
+    function measure() {
+      const width = node.clientWidth
+      const height = node.clientHeight
+      setSize(previous => previous.width === width && previous.height === height ? previous : { width, height })
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(node)
     return () => observer.disconnect()
   }, [])
-  useLayoutEffect(() => { onCount(count) }, [count, onCount])
+  const loaded = results !== null
+  useLayoutEffect(() => { if (loaded) onCount(count) }, [loaded, count, onCount])
   useEffect(() => () => { serial.current++ }, [])
   useLayoutEffect(() => {
     const focused = cursor.current?.id

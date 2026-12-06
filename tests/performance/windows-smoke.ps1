@@ -135,6 +135,7 @@ function Test-GlobalQuickSearch($App, [IntPtr]$MainWindow) {
         if ($focusTimer.Elapsed.TotalSeconds -ge 10) { throw 'Restored Toberune did not acquire the foreground within 10 seconds. No shortcut sent.' }
         Start-Sleep -Milliseconds 50
     }
+    $shortcutWatch = [Diagnostics.Stopwatch]::StartNew()
     [ToberuneSmokeWindow]::SendChecked($MainWindow, $App.Id, $false)
 
     $title = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, '高速検索 — Toberune')
@@ -162,6 +163,7 @@ function Test-GlobalQuickSearch($App, [IntPtr]$MainWindow) {
     if (-not [ToberuneSmokeWindow]::IsOwnedForeground($quickHandle, $App.Id)) {
         throw 'Ctrl+Alt+Space did not expose a visible search input in the foreground Toberune quick window within 20 seconds. Esc was not sent.'
     }
+    Write-Output "warmHotkeyToQuickInputMs=$($shortcutWatch.ElapsedMilliseconds)"
     [ToberuneSmokeWindow]::SendChecked($quickHandle, $App.Id, $true)
     $timer.Restart()
     while ([ToberuneSmokeWindow]::IsWindowVisible($quickHandle)) {

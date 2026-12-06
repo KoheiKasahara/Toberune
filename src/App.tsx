@@ -108,11 +108,24 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     return () => { cancelled = true }
   }, [query, revision, onError])
 
+  // The unfiltered page already includes the total shown in the footer.
+  const unfiltered = query.scope === 'all' && !query.text && !query.kind
+  const updateCount = useCallback((value: number) => {
+    setCount(value)
+    if (unfiltered) setTotal(value)
+  }, [unfiltered])
+  useEffect(() => {
+    if (unfiltered) return
+    let current = true
+    void api.list({ limit: 0 }).then(page => {
+      if (current) setTotal(page.total)
+    }).catch(cause => { if (current) onError(cause) })
+    return () => { current = false }
+  }, [unfiltered, revision, onError])
   useEffect(() => {
     let current = true
-    void Promise.all([api.folders(), api.list({ limit: 0 })]).then(([tree, page]) => {
+    void api.folders().then(tree => {
       if (!current) return
-      setTotal(page.total)
       setFolders(tree)
       if (currentFolder && !tree.some(folder => folder.id === currentFolder)) {
         setLocation(home)
@@ -356,7 +369,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
           </select>
         </div>
         <ItemCollection key={JSON.stringify([query, settings.view])} ref={collection}
-          query={query} revision={revision} selection={selection} select={select} settings={settings} onCount={setCount}
+          query={query} revision={revision} selection={selection} select={select} settings={settings} onCount={updateCount}
           onSort={applySort} onResize={(key, width) => saveSettings({ columnWidths: { [key]: width } })}
           onLaunch={launch.request} onFavorite={item => { void toggleFavorite(item).catch(onError) }}
           onEdit={item => setPanel({ type: 'edit', item })}
