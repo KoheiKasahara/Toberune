@@ -105,7 +105,7 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
     return () => observer.disconnect()
   }, [])
   const loaded = results !== null
-  useEffect(() => { if (loaded) onCount(count) }, [loaded, count, onCount])
+  useLayoutEffect(() => { if (loaded) onCount(count) }, [loaded, count, onCount])
   useEffect(() => () => { serial.current++ }, [])
   useLayoutEffect(() => {
     const focused = cursor.current?.id

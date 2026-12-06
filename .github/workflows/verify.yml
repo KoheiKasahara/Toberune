@@ -6,6 +6,12 @@ on:
   schedule:
     - cron: '20 18 * * *'
   workflow_dispatch:
+    inputs:
+      records:
+        description: Windows UI benchmark item count
+        type: choice
+        options: ['100', '100000']
+        default: '100'
 
 permissions:
   contents: read
@@ -95,12 +101,20 @@ jobs:
       - run: cargo build --locked --release -p toberune --features custom-protocol
       - run: cargo test --locked --release -p toberune-platform -p toberune
       - run: ./tests/performance/windows-smoke.ps1 -Executable target/release/toberune.exe
-      - name: Measure native search render latency (100,000 items)
-        if: github.event_name != 'push'
-        run: node tests/performance/windows-list.mjs target/release/toberune.exe
       - name: Measure Windows SQLite search latency
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')
         run: cargo run --locked --release -p toberune-storage --example performance
+
+      - name: Measure input to displayed result in Windows WebView2
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        run: |
+          python -m pip install --disable-pip-version-check pywinauto==0.6.9 mss==10.1.0
+          python -X utf8 tests/performance/windows-search.py --records ${{ inputs.records || '100000' }}
+      - name: Measure 100-item list and tray returns
+        if: github.event_name == 'workflow_dispatch' && inputs.records == '100'
+        run: |
+          ./tests/performance/windows-smoke.ps1 -Executable target/release/toberune.exe -MeasureIdle
+          python -X utf8 tests/performance/windows-tray-click.py
 
       - name: Save requested Windows executable
         if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'preview')

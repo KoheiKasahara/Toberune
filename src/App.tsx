@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { MouseEvent } from 'react'
 import { api, kindLabels } from './api'
 import type { Folder, Item, ItemKind, ListQuery, Settings, SortKey } from './api'
+import { setMainIdle } from './api/desktop'
 import { showResidentWindow } from './resident/navigation'
 import { describeError, LaunchConfirmation, useLaunchItem } from './resident/launch'
 import { Sidebar, sections } from './components/Sidebar'
@@ -23,16 +24,43 @@ type Menu = ({ type: 'items'; item: Item; ids: string[] } | { type: 'folder'; fo
 const home: Location = { scope: 'all', folderId: null }
 const sorts: Record<SortKey, string> = { manual: '手動順', name: '名前順', kind: '種別順', target: 'リンク先順', tags: 'タグ順' }
 
-type ManagerState = { settings: Settings; revision: number; onSettings: (next: Settings) => void }
+interface ManagerProps {
+  settings: Settings
+  revision: number
+  onSettings(settings: Settings): void
+}
 
-export default function App(props: ManagerState) {
+export default function App(props: ManagerProps) {
   if (api.mode === 'unavailable') return <main className="unavailable">
     <h1>Toberune</h1><p>この画面はデスクトップアプリで開いてください。</p>
   </main>
   return <Manager {...props} />
 }
 
-function Manager({ settings, revision, onSettings }: ManagerState) {
+function Manager({ settings, revision, onSettings }: ManagerProps) {
+  useEffect(() => {
+    if (api.mode !== 'desktop') return
+    let idle = false
+    let timer: ReturnType<typeof setTimeout>
+    function hint(next: boolean) {
+      if (idle === next) return
+      idle = next
+      void setMainIdle(next).catch(() => {})
+    }
+    function activity() {
+      clearTimeout(timer)
+      if (document.hidden || !document.hasFocus()) { hint(true); return }
+      hint(false)
+      timer = setTimeout(() => hint(true), 15000)
+    }
+    const events = ['pointerdown', 'pointermove', 'wheel', 'keydown', 'input', 'focus', 'blur', 'visibilitychange']
+    for (const event of events) window.addEventListener(event, activity, true)
+    activity()
+    return () => {
+      clearTimeout(timer)
+      for (const event of events) window.removeEventListener(event, activity, true)
+    }
+  }, [])
   const [folders, setFolders] = useState<Folder[]>([])
   const [location, setLocation] = useState<Location>(home)
   const [search, setSearch] = useState('')
@@ -80,8 +108,7 @@ function Manager({ settings, revision, onSettings }: ManagerState) {
     return () => { cancelled = true }
   }, [query, revision, onError])
 
-  // Share the first unfiltered page's count with the footer. A count-only
-  // request is needed only while the collection is showing a filtered view.
+  // The unfiltered page already includes the total shown in the footer.
   const unfiltered = query.scope === 'all' && !query.text && !query.kind
   const updateCount = useCallback((value: number) => {
     setCount(value)

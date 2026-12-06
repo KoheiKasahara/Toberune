@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Executable)
+param([Parameter(Mandatory)][string]$Executable, [switch]$MeasureIdle)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -65,8 +65,9 @@ if (Get-Process -Name 'toberune' -ErrorAction SilentlyContinue) {
     throw 'Run the smoke test from a fresh Windows account with Toberune closed.'
 }
 
-function Wait-ForList($Process) {
+function Wait-ForList($Process, $SinceLaunch) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $visibleMs = $null
     $byName = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::NameProperty, 'すべて')
     do {
@@ -74,10 +75,11 @@ function Wait-ForList($Process) {
         if ($Process.HasExited) { throw "Toberune exited before its list opened ($($Process.ExitCode))." }
         $handle = $Process.MainWindowHandle
         if ($handle -ne [IntPtr]::Zero -and [ToberuneSmokeWindow]::IsWindowVisible($handle)) {
+            if ($null -eq $visibleMs) { $visibleMs = $SinceLaunch.ElapsedMilliseconds }
             try {
                 $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
                 $heading = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $byName)
-                if ($heading) { return $handle }
+                if ($heading) { return @{ handle = $handle; visibleMs = $visibleMs; listMs = $SinceLaunch.ElapsedMilliseconds } }
             } catch [Windows.Automation.ElementNotAvailableException] {}
         }
         Start-Sleep -Milliseconds 25
@@ -110,6 +112,7 @@ function Measure-Resources($App, $Label) {
     }
     [pscustomobject]@{
         state = $Label
+        hostWorkingSetMiB = [math]::Round(($last | Where-Object Id -eq $App.Id).WorkingSet64 / 1MB, 1)
         processes = $last.Count
         webview2 = @($last | Where-Object ProcessName -eq msedgewebview2).Count
         privateMiB = [math]::Round(($last | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB, 1)
@@ -172,13 +175,7 @@ function Test-GlobalQuickSearch($App, [IntPtr]$MainWindow) {
     Write-Output 'globalHotkey=Ctrl+Alt+Space quickSearchInput=visible escape=closed'
 }
 
-$watch = [Diagnostics.Stopwatch]::StartNew()
-$app = Start-Process -FilePath $exePath -PassThru
-try {
-    $handle = Wait-ForList $app
-    Write-Output "coldListMs=$($watch.ElapsedMilliseconds) exeBytes=$((Get-Item -LiteralPath $exePath).Length)"
-    Start-Sleep -Seconds 2
-    Measure-Resources $app 'main'
+function Test-TrayReturn($app, $handle, $TraySeconds) {
     # Exercise the same native close event as the title bar.
     if (-not [ToberuneSmokeWindow]::PostMessage($handle, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)) {
         throw 'Could not post WM_CLOSE.'
@@ -188,19 +185,36 @@ try {
         Start-Sleep -Milliseconds 25
     }
     if ($app.HasExited -or [ToberuneSmokeWindow]::IsWindowVisible($handle)) { throw 'Default close-to-tray failed.' }
-    Start-Sleep -Seconds 2
-    Measure-Resources $app 'tray'
-    $watch.Restart()
+    Start-Sleep -Seconds $TraySeconds
+    Measure-Resources $app "tray-${TraySeconds}s" | Out-Host
+    $watch = [Diagnostics.Stopwatch]::StartNew()
     $second = Start-Process -FilePath $exePath -PassThru
     try {
-        $restored = Wait-ForList $app
-        Write-Output "secondInstanceToListMs=$($watch.ElapsedMilliseconds)"
+        $restored = Wait-ForList $app $watch
+        Write-Host "secondInstanceToListMs=$($restored.listMs) restoredVisibleWindowMs=$($restored.visibleMs)"
         if (-not $second.WaitForExit(10000)) { throw 'The second instance stayed resident.' }
     } finally {
         if (-not $second.HasExited) { $second.Kill() }
         $second.Dispose()
     }
-    Test-GlobalQuickSearch $app $restored
+    return $restored.handle
+}
+
+$watch = [Diagnostics.Stopwatch]::StartNew()
+$app = Start-Process -FilePath $exePath -PassThru
+try {
+    $opened = Wait-ForList $app $watch
+    $handle = $opened.handle
+    Write-Output "coldListMs=$($opened.listMs) firstVisibleWindowMs=$($opened.visibleMs) exeBytes=$((Get-Item -LiteralPath $exePath).Length)"
+    Start-Sleep -Seconds 2
+    Measure-Resources $app 'main'
+    if ($MeasureIdle) {
+        Start-Sleep -Seconds 18
+        Measure-Resources $app 'main-idle'
+    }
+    $handle = Test-TrayReturn $app $handle 2
+    if ($MeasureIdle) { $handle = Test-TrayReturn $app $handle 35 }
+    Test-GlobalQuickSearch $app $handle
 } finally {
     if (-not $app.HasExited) { $app.Kill() }
     $app.Dispose()

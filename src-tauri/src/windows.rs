@@ -5,14 +5,65 @@ use std::sync::atomic::Ordering;
 
 const LABELS: [&str;4] = ["quick","settings","float","main"];
 
-fn dismiss(app: &AppHandle, label: &str) -> NativeResult<()> {
+// Keep a recently used list available for quick returns. A long stay in the tray
+// still releases its WebView, unless the user has a live editing draft.
+const MAIN_RETENTION: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn expire_hidden_main(app: &AppHandle, hidden: std::time::Instant) -> NativeResult<()> {
+    let state = app.state::<AppState>();
+    let _transition = locked(&state.window_gate)?;
+    let mut stamp = locked(&state.hidden_main_since)?;
+    if *stamp == Some(hidden) {
+        *stamp = None;
+        if let Some(win) = app.get_webview_window("main") {
+            if !win.is_visible().map_err(failure)? && !state.main_editing.load(Ordering::Acquire) {
+                win.destroy().map_err(failure)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn retain_main(app: &AppHandle) -> NativeResult<()> {
+    let state = app.state::<AppState>();
+    let mut stamp = locked(&state.hidden_main_since)?;
+    if stamp.is_none() {
+        let hidden = std::time::Instant::now();
+        *stamp = Some(hidden);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(MAIN_RETENTION).await;
+            dispatch(&app, move |app| expire_hidden_main(app, hidden));
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_main_idle(window: WebviewWindow, idle: bool) -> NativeResult<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    if window.label() != "main" { return Ok(()); }
+    window.with_webview(move |webview| unsafe {
+        // COM objects stay on the WebView thread. Older runtimes keep their default target.
+        if let Ok(core) = webview.controller().CoreWebView2().and_then(|core| core.cast::<ICoreWebView2_19>()) {
+            let level = if idle { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+            let _ = core.SetMemoryUsageTargetLevel(level);
+        }
+    }).map_err(failure)
+}
+
+fn dismiss(app: &AppHandle, label: &str, to_tray: bool) -> NativeResult<()> {
     if let Some(win) = app.get_webview_window(label) {
         let save = geometry::save(app,&win);
-        locked(&app.state::<AppState>().confirmations)?.remove(label);
+        let confirming = locked(&app.state::<AppState>().confirmations)?.remove(label).is_some();
         let state = app.state::<AppState>();
-        if label == "main" && state.main_editing.load(Ordering::Acquire) {
+        if label == "main" && (state.main_editing.load(Ordering::Acquire) || to_tray && !confirming) {
             // Keep the live form, selections and caret while its window is hidden.
             win.hide().map_err(failure)?;
+            if to_tray { retain_main(app)?; }
         } else {
             win.destroy().map_err(failure)?;
         }
@@ -24,7 +75,7 @@ fn dismiss(app: &AppHandle, label: &str) -> NativeResult<()> {
 fn tray(app: &AppHandle) -> NativeResult<()> {
     let mut first_error = None;
     for label in LABELS {
-        if let Err(e) = dismiss(app,label) { first_error.get_or_insert(e); }
+        if let Err(e) = dismiss(app,label,true) { first_error.get_or_insert(e); }
     }
     locked(&app.state::<AppState>().icons)?.clear();
     first_error.map_or(Ok(()), Err)
@@ -57,6 +108,7 @@ fn open(app: &AppHandle, kind: &str, prefs: &Settings) -> NativeResult<()> {
         win
     };
     window.show().map_err(failure)?;
+    if kind == "main" { *locked(&app.state::<AppState>().hidden_main_since)? = None; }
     window.set_focus().map_err(failure)?;
     if notify { let _ = app.emit_to(kind,"window-shown",kind); }
     Ok(())
@@ -76,10 +128,10 @@ pub fn hide(app: &AppHandle, kind: &str) -> NativeResult<()> {
     match kind {
         "main" => match prefs.close_action.as_str() {
             "exit"=>exit_locked(app),
-            "float"=>{ open(app,"float",&prefs)?; dismiss(app,"main") }
+            "float"=>{ open(app,"float",&prefs)?; dismiss(app,"main",false) }
             _=>tray(app),
         },
-        "quick"|"settings"|"float"=>dismiss(app,kind), "tray"=>tray(app),
+        "quick"|"settings"|"float"=>dismiss(app,kind,false), "tray"=>tray(app),
         _=>Err("ウィンドウの種類が正しくありません。".into()),
     }
 }
