@@ -117,7 +117,7 @@ export function SettingsWindow({ settings, onSaved, onClose }: Props) {
           </label>
           <label className="resident-setting"><span>外観</span>
             <select value={form.theme} onChange={e => edit('theme', e.target.value as Options['theme'])}>
-              <option value="light">ライト</option><option value="dark">ダーク</option>
+              <option value="light">ライト</option><option value="dark">ダーク</option><option value="system">システムに合わせる</option>
             </select>
           </label>
         </fieldset>

@@ -15,6 +15,8 @@ export type RuntimeMode = 'desktop' | 'mock' | 'unavailable'
 export type WindowKind = 'main' | 'quick' | 'float' | 'settings' | 'tray'
 export type LaunchResult = 'opened' | 'confirmationRequired' | 'simulated'
 export type Unsubscribe = () => void
+/** The largest deletion both adapters keep for one undo. */
+export const UNDO_DELETE_LIMIT = 1000
 
 export interface Folder {
   id: string
@@ -52,7 +54,8 @@ export interface ListQuery {
 export interface ItemPage { items: Item[]; total: number }
 export interface DropPosition { x: number; y: number }
 export interface Settings {
-  theme: 'light' | 'dark'
+  /** 'system' follows the Windows light or dark mode. */
+  theme: 'light' | 'dark' | 'system'
   view: 'list' | 'cards'
   sort: SortKey
   descending: boolean
@@ -81,7 +84,10 @@ export interface LauncherApi {
   setFavorite(id: string, favorite: boolean): Promise<Item>
   setPinned(id: string, pinned: boolean): Promise<Item>
   duplicateItems(ids: string[]): Promise<Item[]>
-  deleteItems(ids: string[]): Promise<void>
+  /** Resolves true when undoDelete can restore this batch. */
+  deleteItems(ids: string[]): Promise<boolean>
+  /** Restores the most recent deletion with its IDs and order, and returns the count. */
+  undoDelete(): Promise<number>
   moveItems(ids: string[], folderId: string | null, beforeId?: string | null): Promise<void>
   reorderItems(ids: string[], beforeId?: string | null): Promise<void>
   createFolder(name: string, parentId?: string | null): Promise<Folder>

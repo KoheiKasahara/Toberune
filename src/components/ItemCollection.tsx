@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, MouseEvent, Ref } from 'react'
+import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode, Ref } from 'react'
 import { api, kindLabels } from '../api'
 import { queryItems } from '../api/model'
 import type { Item, ItemPage, ListQuery, Settings, SortKey } from '../api'
@@ -16,7 +16,7 @@ const PAGE = 64
 const OVERSCAN = 4
 type Group = 'results' | 'favorites'
 type Cursor = { index: number; group: Group; id?: string }
-export type SelectionAction = 'delete' | 'duplicate' | 'move'
+export type SelectionAction = 'delete' | 'duplicate' | 'move' | 'copy'
 export interface CollectionHandle {
   first(launch?: boolean): void
 }
@@ -37,6 +37,8 @@ interface Props {
   onMenu(item: Item, ids: string[], x: number, y: number): void
   onAction(action: SelectionAction, ids: string[]): void
   onError(cause: unknown): void
+  /** Replaces the plain message when the view has no links. */
+  empty?: ReactNode
 }
 
 /** Page in viewport-sized blocks. Normal scrolling never fetches the entire result set. */
@@ -63,12 +65,19 @@ function firstVisible(scroll: number, start: number, height: number, columns: nu
   return Math.max(0, Math.floor((scroll - start) / height) - OVERSCAN) * columns
 }
 
+// The memo is visible only in the editor, so the name tooltip carries its start.
+function nameTitle(item: Item, compact: boolean) {
+  const memo = item.memo.trim()
+  return [item.name, compact ? kindLabels[item.kind] : '', memo.length > 300 ? memo.slice(0, 300) + '…' : memo]
+    .filter(Boolean).join('\n')
+}
+
 function groupHeight(count: number, columns: number) {
   return count ? Math.ceil(count / columns) * (CARD + GAP) - GAP : 0
 }
 
 export function ItemCollection({ ref, query, revision, settings, selection, select, onCount,
-  onSort, onResize, onLaunch, onFavorite, onEdit, onMenu, onAction, onError }: Props) {
+  onSort, onResize, onLaunch, onFavorite, onEdit, onMenu, onAction, onError, empty }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const cursor = useRef<Cursor | null>(null)
   const anchor = useRef<Cursor | null>(null)
@@ -212,6 +221,12 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
       if (selection.size) onAction(event.key === 'Delete' ? 'delete' : 'duplicate', [...selection])
       return
     }
+    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'c') {
+      if (!selection.size) return
+      event.preventDefault()
+      onAction('copy', [...selection])
+      return
+    }
     if (!(event.key === 'Enter' || event.key === 'F2' || event.key === 'ContextMenu' ||
       (event.shiftKey && event.key === 'F10'))) return
     event.preventDefault()
@@ -265,7 +280,7 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
   }
   function row(item: Item, index: number, group: Group, style?: CSSProperties) {
     const point = { group, index }
-    const name = <span className="namecell" title={compact ? item.name + '\n' + kindLabels[item.kind] : item.name}>
+    const name = <span className="namecell" title={nameTitle(item, compact)}>
       <ItemIcon item={item} /><b>{item.name}</b></span>
     const favorite = <button type="button" tabIndex={-1} className={'star' + (item.favorite ? ' on' : '')}
       title="お気に入り" aria-label="お気に入り" aria-pressed={item.favorite}
@@ -285,7 +300,7 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
       onContextMenu={e => showMenu(item, point, e)}>
       {cards ? <>
         <span role="gridcell" className={'card-icon kind-' + item.kind}><ItemIcon item={item} /></span>
-        <div role="gridcell" className="info"><b title={item.name}>{item.name}</b><small title={item.target}>{item.target}</small></div>
+        <div role="gridcell" className="info"><b title={nameTitle(item, false)}>{item.name}</b><small title={item.target}>{item.target}</small></div>
       </> : <>
         <div role="gridcell">{name}</div>
         {!compact && <span role="gridcell" className="kind" title={kindLabels[item.kind]}>{kindLabels[item.kind]}</span>}
@@ -337,6 +352,6 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
         persist={(key, width) => { void onResize(key, width).catch(onError).finally(() => setDraft(null)) }} />
       <div className="virtual-body" role="rowgroup" style={{ height: count * ROW }}>{visibleRows}</div>
     </div>}
-    {results && count === 0 && <p className="empty">該当するリンクがありません。</p>}
+    {results && count === 0 && (empty ?? <p className="empty">該当するリンクがありません。</p>)}
   </div>
 }

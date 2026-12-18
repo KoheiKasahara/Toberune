@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDesktopApi } from '../../src/api/desktop'
 import { createMockApi } from '../../src/api/mock'
 import { mockWindowRoute } from '../../src/api/mock-windows'
-import { classifyTarget, fold, inputFromTarget, queryItems, supportsLaunchArgs, validateDropTargets, webUrlFromInput } from '../../src/api/model'
+import { classifyTarget, fold, inputFromTarget, queryItems, supportsLaunchArgs, targetsFromText, validateDropTargets, webUrlFromInput } from '../../src/api/model'
 import type { Item, ItemInput } from '../../src/api/types'
 
 function memoryStorage() {
@@ -111,6 +111,34 @@ describe('ブラウザのコレクション', () => {
     expect(await createMockApi(storage).getSettings()).toMatchObject({
       theme: 'dark', view: 'cards', hotkey: 'Ctrl+Alt+Space', columnWidths: { name: 370, target: 220 },
     })
+    await api.updateSettings({ theme: 'system' })
+    await expect(api.updateSettings({ theme: 'auto' as never })).rejects.toThrow()
+    expect((await createMockApi(storage).getSettings()).theme).toBe('system')
+  })
+
+  it('直前の削除を ID・順序・属性ごと一度だけ元に戻し、消えたフォルダの項目は最上位に戻す', async () => {
+    const api = createMockApi(memoryStorage())
+    const folder = await api.createFolder('一時')
+    const [first, second] = await api.createItems([
+      { ...note, name: '先', folderId: folder.id, tags: ['月次'], args: [], favorite: true },
+      { ...note, name: '後', pinned: true },
+    ])
+    const before = (await api.list({ limit: 1000 })).items.map((item) => item.id)
+    await expect(api.undoDelete()).rejects.toThrow('元に戻せる削除')
+    expect(await api.deleteItems([first.id, second.id])).toBe(true)
+    await api.deleteFolder(folder.id)
+    expect(await api.undoDelete()).toBe(2)
+    expect((await api.list({ limit: 1000 })).items.map((item) => item.id)).toEqual(before)
+    expect(await api.getItem(first.id)).toEqual({ ...first, folderId: null })
+    expect(await api.getItem(second.id)).toEqual(second)
+    await expect(api.undoDelete()).rejects.toThrow()
+  })
+
+  it('1,000 件を超える削除は元に戻す対象として保持しない', async () => {
+    const api = createMockApi(memoryStorage())
+    const rows = await api.createItems(Array.from({ length: 1001 }, (_, index) => ({ ...note, name: 'n' + index })))
+    expect(await api.deleteItems(rows.map((row) => row.id))).toBe(false)
+    await expect(api.undoDelete()).rejects.toThrow()
   })
 })
 
@@ -322,6 +350,14 @@ describe('高速検索の順位と入力', () => {
     expect(fold('ぎじろく')).toBe(fold('ギジロク'))
     expect(fold('ｷﾞｼﾞﾛｸ')).toBe('ギジロク')
     expect(queryItems([item('1', '議事録', { aliases: ['ギジロク'] })], { text: 'ぎじ' }).total).toBe(1)
+  })
+
+  it('貼り付けた文字列を 1 行ずつ対象にし、パスの引用符を外して www. を補う', () => {
+    expect(targetsFromText(' "C:\\資料\\設計 v2.pdf" \r\n\r\nwww.example.com\n\\\\server\\share\rhttps://a.test/x ')).toEqual([
+      'C:\\資料\\設計 v2.pdf', 'https://www.example.com', '\\\\server\\share', 'https://a.test/x',
+    ])
+    expect(targetsFromText(' \n ')).toEqual([])
+    expect(() => validateDropTargets(targetsFromText('メモ書き'))).toThrow()
   })
 
   it('HTTP(S) の URL と www. で始まる入力だけを直接開く候補にする', () => {

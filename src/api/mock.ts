@@ -5,7 +5,7 @@ import { persistentValue } from './mock-persistence'
 import type { MockStorage } from './mock-persistence'
 import { applySettings, initialSettings } from './mock-settings'
 import { dismissMockWindow, mockShownEvent, navigateMockWindow } from './mock-windows'
-import { kindLabels } from './types'
+import { kindLabels, UNDO_DELETE_LIMIT } from './types'
 import type { Folder, Item, ItemInput, LauncherApi, Settings, WindowKind } from './types'
 
 interface Collection {
@@ -98,6 +98,8 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
     return applySettings(initialSettings(), value)
   })
   let mainEditing = false
+  // Like the desktop process, the latest deletion is kept in memory only.
+  let deleted: Item[] = []
   const requestExit = () => {
     if (mainEditing) {
       navigateMockWindow('main')
@@ -125,10 +127,31 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
     duplicateItems: (ids) => collection.change((state) => insert(state, selectedRows(state, ids).map((row) => ({
       ...row, name: row.name + ' のコピー',
     })))),
-    deleteItems: (ids) => collection.change((state) => {
-      const rows = new Set(selectedRows(state, ids))
-      state.items = state.items.filter((item) => !rows.has(item))
-    }),
+    deleteItems: async (ids) => {
+      const removed = await collection.change((state) => {
+        const rows = selectedRows(state, ids)
+        const set = new Set(rows)
+        state.items = state.items.filter((item) => !set.has(item))
+        return rows
+      })
+      const undoable = removed.length <= UNDO_DELETE_LIMIT
+      deleted = undoable ? removed : []
+      return undoable
+    },
+    undoDelete: async () => {
+      const rows = deleted
+      if (!rows.length) throw new Error('元に戻せる削除はありません。')
+      const restored = await collection.change((state) => {
+        const present = new Set(state.items.map((item) => item.id))
+        if (rows.some((row) => present.has(row.id))) throw new Error('同じ項目がすでにあるため元に戻せません。')
+        const folders = new Set(state.folders.map((folder) => folder.id))
+        const items = rows.map((row) => ({ ...row, folderId: row.folderId !== null && folders.has(row.folderId) ? row.folderId : null }))
+        state.items.push(...items)
+        return items.length
+      })
+      deleted = []
+      return restored
+    },
     moveItems: (ids, folderId, beforeId = null) => collection.change((state) => move(state, ids, beforeId, folderId)),
     reorderItems: (ids, beforeId = null) => collection.change((state) => move(state, ids, beforeId)),
     createFolder: (name, parentId = null) => collection.change((state) => {

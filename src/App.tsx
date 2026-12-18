@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
-import { api, kindLabels } from './api'
+import { api, kindLabels, targetsFromText, UNDO_DELETE_LIMIT, validateDropTargets } from './api'
 import type { Folder, Item, ItemKind, ListQuery, Settings, SortKey } from './api'
 import { setMainIdle } from './api/desktop'
 import { showResidentWindow } from './resident/navigation'
@@ -17,10 +17,12 @@ import type { FolderTask } from './components/Editor'
 import { ContextMenu } from './components/ContextMenu'
 import type { MenuAction } from './components/ContextMenu'
 import { visibleItem, visibleSelection } from './components/selection'
+import { isEditable, writeClipboard } from './components/clipboard'
 
 type Panel = { type: 'edit'; item?: Item } | { type: 'folder'; task: FolderTask } |
   { type: 'delete' | 'move'; ids: string[]; query: ListQuery }
 type Menu = ({ type: 'items'; item: Item; ids: string[] } | { type: 'folder'; folder: Folder }) & { x: number; y: number }
+type Notice = { text: string; error: boolean; action?: { label: string; run(): void } }
 const home: Location = { scope: 'all', folderId: null }
 // Below this width the folder tree becomes a drawer opened from the title bar.
 const narrowQuery = '(max-width: 899px)'
@@ -101,7 +103,9 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
   const [selection, select] = useState(new Set<string>())
   const [panel, setPanel] = useState<Panel | null>(null)
   const [menu, setMenu] = useState<Menu | null>(null)
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(null)
+  // Ctrl+Z and the notice restore the latest deletion while the adapter keeps it.
+  const [undoable, setUndoable] = useState(false)
   const narrow = useMediaQuery(narrowQuery)
   const [drawer, setDrawer] = useState(false)
   const drawerOpen = narrow && drawer
@@ -124,12 +128,17 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
   }, [selection, query])
   const currentFolder = location.scope === 'folder' ? location.folderId : null
   const currentName = location.scope === 'folder' ? folders.find(f => f.id === location.folderId)?.name ?? 'フォルダ' : sections[location.scope]
-  const notify = useCallback((text: string, error = false) => {
+  const notify = useCallback((text: string, error = false, action?: Notice['action']) => {
     clearTimeout(timer.current)
-    setNotice({ text, error })
-    if (!error) timer.current = setTimeout(() => setNotice(null), 3600)
+    setNotice({ text, error, action })
+    if (!error) timer.current = setTimeout(() => setNotice(null), action ? 8000 : 3600)
   }, [])
   const onError = useCallback((cause: unknown) => notify(describeError(cause), true), [notify])
+  const undoDelete = useCallback(async () => {
+    setUndoable(false)
+    const count = await api.undoDelete()
+    notify(count + ' 件のリンクを元に戻しました。')
+  }, [notify])
   useEffect(() => () => clearTimeout(timer.current), [])
   const closeMenu = useCallback(() => setMenu(null), [])
   const closePanel = useCallback(() => setPanel(null), [])
@@ -218,10 +227,46 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
         setMenu(null)
         setPanel({ type: 'edit' })
       }
+      // Text fields keep their own undo.
+      if (event.key.toLowerCase() === 'z' && undoable && !event.repeat && !isEditable(event.target)) {
+        event.preventDefault()
+        setMenu(null)
+        void undoDelete().catch(onError)
+      }
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [blocked])
+  }, [blocked, undoable, undoDelete, onError])
+  // Ctrl+V outside a text field registers copied URLs and paths in the open folder.
+  useEffect(() => {
+    function paste(event: ClipboardEvent) {
+      if (blocked || isEditable(event.target) || document.querySelector('dialog[open],.resident-manager-host[hidden]')) return
+      const data = event.clipboardData
+      if (!data) return
+      const text = data.getData('text/plain')
+      if (!text.trim()) {
+        if (data.files.length) {
+          event.preventDefault()
+          notify('コピーしたファイルは貼り付けで登録できません。エクスプローラーの「パスのコピー」を使うか、ファイルをドロップしてください。', true)
+        }
+        return
+      }
+      event.preventDefault()
+      setMenu(null)
+      let targets: string[]
+      try { targets = validateDropTargets(targetsFromText(text)) }
+      catch {
+        notify('貼り付けた内容を登録できません。1 行に 1 つずつ HTTP(S) の URL か Windows の絶対パスを指定してください。', true)
+        return
+      }
+      void api.importPaths(targets, currentFolder).then(added => {
+        select(new Set(added.map(item => item.id)))
+        notify(added.length + ' 件のリンクを貼り付けて登録しました。')
+      }).catch(onError)
+    }
+    window.addEventListener('paste', paste)
+    return () => window.removeEventListener('paste', paste)
+  }, [blocked, currentFolder, notify, onError])
 
   function removeFromSelection(ids: string[]) {
     select(previous => {
@@ -244,9 +289,16 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     }
     return selected
   }
+  async function copyTargets(ids: string[]) {
+    if (ids.length > 1000) throw new Error('リンク先は一度に 1,000 件までコピーできます。')
+    const items = await Promise.all(ids.map(id => api.getItem(id)))
+    await writeClipboard(items.map(item => item.target).join('\n'))
+    notify(ids.length === 1 ? 'リンク先をコピーしました。' : ids.length + ' 件のリンク先をコピーしました。')
+  }
   async function perform(action: SelectionAction, requested: string[]) {
     const ids = await checked(requested, query)
     if (!ids.length) return
+    if (action === 'copy') { await copyTargets(ids); return }
     if (action !== 'duplicate') { setPanel({ type: action, ids, query }); return }
     const items = await api.duplicateItems(ids)
     select(new Set(items.map(item => item.id)))
@@ -340,17 +392,18 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     }
     return [
       ...(ids.length === 1 ? [
-        { label: '起動', run: single(current => launch.request(current)) },
-        { label: '編集', run: single(current => setPanel({ type: 'edit', item: current })) },
+        { label: '起動', shortcut: 'Enter', run: single(current => launch.request(current)) },
+        { label: '編集', shortcut: 'F2', run: single(current => setPanel({ type: 'edit', item: current })) },
         { label: item.favorite ? 'お気に入りを解除' : 'お気に入りに追加', run: single(toggleFavorite) },
         { label: item.pinned ? 'ピン留めを解除' : 'フロートにピン留め', run: single(async current => {
           await api.setPinned(current.id, !current.pinned)
           if (current.pinned && query.scope === 'pinned') removeFromSelection([current.id])
         }) },
       ] : []),
-      { label: '複製', run: () => act('duplicate', ids) },
+      { label: 'リンク先をコピー', shortcut: 'Ctrl+C', run: () => act('copy', ids) },
+      { label: '複製', shortcut: 'Ctrl+D', run: () => act('duplicate', ids) },
       { label: 'フォルダへ移動', run: () => act('move', ids) },
-      { label: '削除', run: () => act('delete', ids) },
+      { label: '削除', shortcut: 'Delete', run: () => act('delete', ids) },
     ]
   }
   function openResident(mode: Parameters<typeof showResidentWindow>[0]) {
@@ -358,6 +411,35 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     void showResidentWindow(mode).catch(onError)
   }
   const firstFolder = folders.find(folder => folder.parentId === null)
+  // Guidance for an empty view. Filters first, since they hide existing links.
+  function emptyState() {
+    if (query.text || query.kind) return <div className="empty empty-guide">
+      <p>該当するリンクがありません。</p>
+      <button onClick={() => { setSearch(''); setKind(''); select(new Set()); searchField.current?.focus() }}>検索条件をクリア</button>
+    </div>
+    const add = <button className="primary" onClick={() => setPanel({ type: 'edit' })}>
+      {location.scope === 'folder' ? 'このフォルダに追加' : 'リンクを追加'}</button>
+    switch (location.scope) {
+      case 'folder': return <div className="empty empty-guide">
+        <p><b>このフォルダにはリンクがありません。</b></p>
+        <p>「＋ 追加」（Ctrl+N）、ファイルや URL のドロップ、コピーした URL・パスの貼り付け（Ctrl+V）で登録できます。一覧のリンクはサイドバーのフォルダへドラッグして移せます。</p>
+        {add}
+      </div>
+      case 'favorites': return <div className="empty empty-guide">
+        <p><b>お気に入りはまだありません。</b></p>
+        <p>一覧の ☆ を押すと、ここに表示します。</p>
+      </div>
+      case 'pinned': return <div className="empty empty-guide">
+        <p><b>ピン留めしたリンクはありません。</b></p>
+        <p>右クリックメニューの「フロートにピン留め」で、フロートに表示するリンクを選べます。</p>
+      </div>
+      default: return <div className="empty empty-guide">
+        <p><b>まだリンクがありません。</b></p>
+        <p>「＋ 追加」（Ctrl+N）で Web ページ、ファイル、フォルダー、アプリを登録できます。ファイルや URL をこの画面にドロップするか、コピーした URL・パスを Ctrl+V で貼り付けても登録できます。</p>
+        {add}
+      </div>
+    }
+  }
   return <div id="app" className="manager app" {...drag}>
     <header className="titlebar" data-tauri-drag-region="">
       {narrow && <button ref={drawerToggle} className="drawer-toggle" title="ナビゲーション"
@@ -431,7 +513,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
           onLaunch={launch.request} onFavorite={item => { void toggleFavorite(item).catch(onError) }}
           onEdit={item => setPanel({ type: 'edit', item })}
           onMenu={(item, ids, x, y) => setMenu({ type: 'items', item, ids, x, y })}
-          onAction={act} onError={onError} />
+          onAction={act} onError={onError} empty={emptyState()} />
       </main>
     </div>
     <footer className="status"><span>{api.mode === 'desktop' ? '● ローカルモード' : '● ブラウザモック'}</span>
@@ -447,8 +529,15 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     {panel?.type === 'delete' && <Dialog title="リンクを削除" action="削除" onClose={closePanel} onSubmit={async () => {
       const ids = await checked(panel.ids, panel.query)
       if (ids.length !== panel.ids.length) { notify('一覧の内容が変わりました。選択を確認してください。'); return }
-      await api.deleteItems(ids); select(new Set()); notify(ids.length + ' 件のリンクを削除しました。')
-    }}><p>選択した {panel.ids.length} 件のリンクを削除します。</p></Dialog>}
+      const restorable = await api.deleteItems(ids)
+      select(new Set())
+      setUndoable(restorable)
+      notify(ids.length + ' 件のリンクを削除しました。', false, restorable
+        ? { label: '元に戻す', run: () => { void undoDelete().catch(onError) } } : undefined)
+    }}><p>選択した {panel.ids.length} 件のリンクを削除します。
+      <small className="dialog-note">{panel.ids.length > UNDO_DELETE_LIMIT
+        ? UNDO_DELETE_LIMIT.toLocaleString() + ' 件を超える削除は元に戻せません。'
+        : '削除の直後は通知の「元に戻す」か Ctrl+Z で復元できます。'}</small></p></Dialog>}
     {panel?.type === 'move' && <MoveItemsDialog count={panel.ids.length} folders={folders} initial={currentFolder}
       close={closePanel} save={async folderId => {
         const ids = await checked(panel.ids, panel.query)
@@ -469,7 +558,10 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
       (panel.type === 'folder' && panel.task.type !== 'delete'))} onError={onError} />
     <LaunchConfirmation launch={launch} />
     {notice && <div className={'manager-toast' + (notice.error ? ' error' : '')} role={notice.error ? 'alert' : 'status'}>
-      <span>{notice.text}</span><button aria-label="通知を閉じる" onClick={() => setNotice(null)}>×</button>
+      <span>{notice.text}</span>
+      {notice.action && <button className="toast-action" onClick={() => { const { run } = notice.action!; setNotice(null); run() }}>
+        {notice.action.label}</button>}
+      <button aria-label="通知を閉じる" onClick={() => setNotice(null)}>×</button>
     </div>}
   </div>
 }
