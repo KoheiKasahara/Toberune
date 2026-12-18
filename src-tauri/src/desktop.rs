@@ -22,6 +22,7 @@ pub struct AppState {
     pub window_gate: Mutex<()>,
     pub hidden_main_since: Mutex<Option<std::time::Instant>>,
     pub main_editing: AtomicBool,
+    pub main_maximized: AtomicBool,
     pub notice: Mutex<Option<String>>,
     pub confirmations: Mutex<HashMap<String,data::Confirmation>>,
     pub icons: Mutex<data::IconCache>,
@@ -41,7 +42,8 @@ fn setup(app: &AppHandle) -> Result<(),Box<dyn std::error::Error>> {
     let (tx,rx) = mpsc::channel();
     app.manage(AppState {
         store:Mutex::new(store),prefs:Mutex::new(prefs.clone()),shortcut:Mutex::default(),
-        update_gate:Mutex::default(),window_gate:Mutex::default(),main_editing:AtomicBool::new(false),notice:Mutex::default(),
+        update_gate:Mutex::default(),window_gate:Mutex::default(),main_editing:AtomicBool::new(false),
+        main_maximized:AtomicBool::new(false),notice:Mutex::default(),
         hidden_main_since:Mutex::default(), confirmations:Mutex::default(),icons:Mutex::default(),icon_worker:tokio::sync::Semaphore::new(1),geometry_events:tx,
     });
     tray::create(app)?;
@@ -67,7 +69,7 @@ pub fn run() -> tauri::Result<()> {
         }))
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app,_,event| {
-            if event.state==ShortcutState::Pressed { windows::dispatch(app,|app| windows::show(app,"quick")); }
+            if event.state==ShortcutState::Pressed { windows::dispatch(app,windows::toggle_quick); }
         }).build())
         .setup(|app| setup(app.handle()))
         .on_window_event(|window,event| {
@@ -80,6 +82,10 @@ pub fn run() -> tauri::Result<()> {
                 }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged{..} => {
                     if let Some(state) = app.try_state::<AppState>() { let _ = state.geometry_events.send(window.label().to_owned()); }
+                    if window.label()=="main" && matches!(event,WindowEvent::Resized(_)) { windows::track_main_maximized(window); }
+                }
+                WindowEvent::Focused(false) if window.label()=="quick" => {
+                    windows::dispatch(app,windows::close_unfocused_quick);
                 }
                 _ => {}
             }
@@ -88,6 +94,7 @@ pub fn run() -> tauri::Result<()> {
             data::list_items,data::list_folders,data::get_item,data::create_item,data::create_items,data::update_item,
             data::set_pinned,data::set_favorite,data::duplicate_items,data::delete_items,data::move_items,data::reorder_items,
             data::detect_kind,data::create_folder,data::rename_folder,data::move_folder,data::delete_folder,data::import_paths,data::launch_item,data::item_icon,
+            data::open_url,data::web_search,windows::toggle_maximize_main,windows::is_main_maximized,
             settings::get_settings,settings::update_settings,settings::get_startup_notice,windows::show_window,windows::hide_window,
             windows::set_main_idle,windows::set_float_expanded,windows::start_float_drag,windows::set_main_editing,windows::minimize_main,windows::exit_app,
         ])

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import type { MouseEvent } from 'react'
+import type { MouseEvent, Ref } from 'react'
 import { api } from '../api'
 import type { Folder, Scope } from '../api'
 import { folderEntries } from './folders'
@@ -12,7 +12,12 @@ export interface Location {
 export const sections = { all: 'すべて', favorites: 'お気に入り', pinned: 'ピン留め' } as const
 const symbols = { all: '▦', favorites: '★', pinned: '⌖' }
 
-export function Sidebar({ folders, location, navigate, create, menu, showWindow }: {
+export function Sidebar({ ref, drawer = false, hidden = false, onEscape, folders, location, navigate, create, menu, showWindow }: {
+  ref?: Ref<HTMLElement>
+  /** In a narrow window the tree opens over the list from the title bar. */
+  drawer?: boolean
+  hidden?: boolean
+  onEscape?(): void
   folders: Folder[]
   location: Location
   navigate(next: Location): void
@@ -31,7 +36,10 @@ export function Sidebar({ folders, location, navigate, create, menu, showWindow 
     })
   }
 
-  return <aside className="sidebar" aria-label="ナビゲーション">
+  return <aside ref={ref} id="manager-sidebar" className={'sidebar' + (drawer ? ' drawer' : '')} aria-label="ナビゲーション"
+    hidden={hidden} onKeyDown={event => {
+      if (drawer && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onEscape?.() }
+    }}>
     <div className="workspace-name">個人ワークスペース</div>
     <nav aria-label="分類">
       {(Object.keys(sections) as (keyof typeof sections)[]).map(scope =>

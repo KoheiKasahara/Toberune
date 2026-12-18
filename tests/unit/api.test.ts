@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDesktopApi } from '../../src/api/desktop'
 import { createMockApi } from '../../src/api/mock'
 import { mockWindowRoute } from '../../src/api/mock-windows'
-import { classifyTarget, inputFromTarget, supportsLaunchArgs, validateDropTargets } from '../../src/api/model'
-import type { ItemInput } from '../../src/api/types'
+import { classifyTarget, fold, inputFromTarget, queryItems, supportsLaunchArgs, validateDropTargets, webUrlFromInput } from '../../src/api/model'
+import type { Item, ItemInput } from '../../src/api/types'
 
 function memoryStorage() {
   const values = new Map<string, string>()
@@ -291,5 +291,55 @@ describe('フォルダの手動順', () => {
       ['move_folder', { id: 'folder', parentId: 'parent', beforeId: null, append: true }],
       ['move_folder', { id: 'folder', parentId: 'parent', beforeId: 'sibling' }],
     ])
+  })
+})
+
+describe('高速検索の順位と入力', () => {
+  function item(id: string, name: string, extra: Partial<Item> = {}): Item {
+    return {
+      id, name, target: 'https://example.com/' + id, kind: 'web', folderId: null, memo: '', tags: [], aliases: [],
+      favorite: false, pinned: false, args: [], position: Number(id), ...extra,
+    }
+  }
+  const items = [
+    item('1', 'メモ帳 とコード', { memo: 'code' }),
+    item('2', 'Visual Studio Code'),
+    item('3', '設計', { aliases: ['Codex 設計'] }),
+    item('4', 'code'),
+    item('5', 'Codeberg'),
+    item('6', 'Code review', { favorite: true }),
+    item('7', '資料', { tags: ['code'] }),
+  ]
+
+  it('名前の完全一致・前方一致・別名・部分一致・その他の順に並べ、同順位はお気に入りを先にする', () => {
+    const page = queryItems(items, { text: 'CODE', sort: 'relevance' })
+    expect(page.items.map(entry => entry.id)).toEqual(['4', '6', '3', '5', '2', '1', '7'])
+    expect(queryItems(items, { text: 'code 設計', sort: 'relevance' }).items.map(entry => entry.id)).toEqual(['3'])
+    expect(queryItems(items, { sort: 'relevance', limit: 3 }).items.map(entry => entry.id)).toEqual(['6', '1', '2'])
+  })
+
+  it('ひらがなとカタカナ、全角と半角を区別しない', () => {
+    expect(fold('ぎじろく')).toBe(fold('ギジロク'))
+    expect(fold('ｷﾞｼﾞﾛｸ')).toBe('ギジロク')
+    expect(queryItems([item('1', '議事録', { aliases: ['ギジロク'] })], { text: 'ぎじ' }).total).toBe(1)
+  })
+
+  it('HTTP(S) の URL と www. で始まる入力だけを直接開く候補にする', () => {
+    expect(webUrlFromInput(' https://example.com/a?b=1 ')).toBe('https://example.com/a?b=1')
+    expect(webUrlFromInput('www.example.co.jp/path')).toBe('https://www.example.co.jp/path')
+    for (const text of ['example.com', 'github', 'ftp://example.com', 'javascript:alert(1)', 'https://', 'https://a b', 'C:\\資料']) {
+      expect(webUrlFromInput(text)).toBeNull()
+    }
+  })
+
+  it('モックで URL と Web 検索を模擬し、検索エンジンの設定を検証する', async () => {
+    const api = createMockApi(memoryStorage())
+    await expect(api.openUrl('https://example.com')).resolves.toBe('simulated')
+    await expect(api.openUrl('file:///C:/a')).rejects.toThrow()
+    await expect(api.webSearch('議事録')).resolves.toBe('simulated')
+    await expect(api.updateSettings({ searchEngine: 'example' as never })).rejects.toThrow()
+    await api.updateSettings({ searchEngine: 'none' })
+    await expect(api.webSearch('議事録')).rejects.toThrow()
+    await expect(api.updateSettings({ sort: 'relevance' as never })).rejects.toThrow()
   })
 })

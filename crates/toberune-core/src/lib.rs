@@ -95,6 +95,8 @@ pub enum SortKey {
     Kind,
     Target,
     Tags,
+    /// Quick-search ranking by name and alias matches. Not a saved list order.
+    Relevance,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -143,9 +145,24 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// The query and the stored fields use the same Unicode width and case rules.
+/// The query and the stored fields use the same Unicode width, case and kana rules.
+/// Hiragana folds to katakana, so either spelling finds the other.
 pub fn fold(text: &str) -> String {
-    text.nfkc().flat_map(char::to_lowercase).collect()
+    text.nfkc().flat_map(char::to_lowercase).map(katakana).collect()
+}
+
+/// Every searchable field, folded and joined by the unit separator.
+pub fn search_text(name: &str, target: &str, memo: &str, tags: &[String], aliases: &[String]) -> String {
+    let fields: Vec<&str> = [name, target, memo].into_iter()
+        .chain(tags.iter().map(String::as_str)).chain(aliases.iter().map(String::as_str)).collect();
+    fold(&fields.join("\u{1f}"))
+}
+
+fn katakana(letter: char) -> char {
+    match letter {
+        '\u{3041}'..='\u{3096}' | '\u{309d}' | '\u{309e}' => char::from_u32(letter as u32 + 0x60).unwrap_or(letter),
+        _ => letter,
+    }
 }
 
 pub fn clean_name(value: &str) -> Result<String, ValidationError> {
@@ -197,9 +214,25 @@ impl ItemInput {
     }
 
     pub fn search_text(&self) -> String {
-        let fields = [&self.name, &self.target, &self.memo];
-        let fields: Vec<_> = fields.into_iter().chain(&self.tags).chain(&self.aliases)
-            .map(String::as_str).collect();
-        fold(&fields.join("\u{1f}"))
+        search_text(&self.name, &self.target, &self.memo, &self.tags, &self.aliases)
+    }
+
+    /// Aliases joined by the unit separator, folded for prefix and exact matches.
+    pub fn aliases_key(&self) -> String {
+        fold(&self.aliases.join("\u{1f}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folding_matches_width_case_and_kana() {
+        assert_eq!(fold("ぎじろく"), fold("ギジロク"));
+        assert_eq!(fold("ｷﾞｼﾞﾛｸ"), "ギジロク");
+        assert_eq!(fold("ＧｉｔＨｕｂ"), "github");
+        assert_eq!(fold("ゝゞー"), "ヽヾー");
+        assert_eq!(fold("漢字"), "漢字");
     }
 }

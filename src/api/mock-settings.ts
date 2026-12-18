@@ -1,4 +1,4 @@
-import { defaultSettings } from './types'
+import { defaultSettings, searchEngineLabels } from './types'
 import type { Settings } from './types'
 
 function validHotkey(value: string): boolean {
@@ -19,7 +19,8 @@ export function applySettings(current: Settings, patch: Partial<Settings>): Sett
       !['manual', 'name', 'kind', 'target', 'tags'].includes(settings.sort) ||
       !['tray', 'float', 'exit'].includes(settings.closeAction) || !['main', 'tray', 'float'].includes(settings.startupMode) ||
       !['dock', 'button', 'edge'].includes(settings.floatMode) || typeof settings.alwaysOnTop !== 'boolean' ||
-      typeof settings.autostart !== 'boolean' || typeof settings.descending !== 'boolean') {
+      typeof settings.autostart !== 'boolean' || typeof settings.descending !== 'boolean' ||
+      !Object.prototype.hasOwnProperty.call(searchEngineLabels, settings.searchEngine)) {
     throw new Error('設定値が無効です。')
   }
   for (const [column, width] of Object.entries(settings.columnWidths)) {

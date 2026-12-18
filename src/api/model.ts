@@ -1,5 +1,5 @@
 import { kindLabels } from './types'
-import type { Item, ItemInput, ItemKind, ItemPage, ListQuery, SortKey } from './types'
+import type { Item, ItemInput, ItemKind, ItemPage, ListQuery, ListSort } from './types'
 
 export function classifyTarget(value: string, isDirectory = false): ItemKind {
   const target = value.trim().toLowerCase()
@@ -59,8 +59,30 @@ export function inputFromTarget(value: string, folderId: string | null = null, i
   const name = kind === 'web' || kind === 'uri' ? target : leaf || target
   return { name, target, kind, folderId }
 }
-function fold(value: string): string {
-  return Array.from(value.normalize('NFKC'), (letter) => letter.toLowerCase()).join('')
+/** Matches the Rust folding: width, case, and hiragana to katakana. */
+export function fold(value: string): string {
+  return Array.from(value.normalize('NFKC'), (letter) => {
+    const lower = letter.toLowerCase()
+    const code = lower.codePointAt(0)!
+    return (code >= 0x3041 && code <= 0x3096) || code === 0x309d || code === 0x309e
+      ? String.fromCodePoint(code + 0x60) : lower
+  }).join('')
+}
+/**
+ * The text typed into quick search, as an HTTP(S) URL to open directly.
+ * A bare www. host is completed with https://. Other text returns null.
+ */
+export function webUrlFromInput(value: string): string | null {
+  const text = value.trim()
+  if (!text || /\s/u.test(text)) return null
+  const candidate = /^https?:\/\//iu.test(text) ? text : /^www\.[^./\\]+\.[^\\]+$/iu.test(text) ? 'https://' + text : null
+  if (!candidate || candidate.includes('\\')) return null
+  try {
+    const url = new URL(candidate)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname ? candidate : null
+  } catch {
+    return null
+  }
 }
 export function cleanName(value: string): string {
   const name = value.trim()
@@ -95,7 +117,7 @@ export function cleanInput(input: ItemInput): Required<ItemInput> {
     pinned: input.pinned ?? false, args: [...args],
   }
 }
-function sortValue(item: Item, key: SortKey): string | number {
+function sortValue(item: Item, key: Exclude<ListSort, 'relevance'>): string | number {
   switch (key) {
     case 'manual': return item.position
     case 'tags': return fold(item.tags.join('\u001f'))
@@ -115,6 +137,18 @@ function compareText(left: string, right: string): number {
   }
   return left.length - right.length
 }
+// The same tiers as the SQLite relevance order. Empty input ranks every item 0.
+function relevance(item: Item, terms: string[]): number {
+  if (!terms.length) return 0
+  const phrase = terms.join(' ')
+  const name = fold(item.name)
+  const aliases = fold(item.aliases.join('\u001f'))
+  if (name === phrase) return 0
+  if (name.startsWith(phrase) || ('\u001f' + aliases).includes('\u001f' + phrase)) return 1
+  if (name.includes(phrase) || aliases.includes(phrase)) return 2
+  if (terms.every((term) => (name + '\u001f' + aliases).includes(term))) return 3
+  return 4
+}
 export function queryItems(items: Item[], query: ListQuery = {}): ItemPage {
   const { offset = 0, limit = 100, sort = 'manual' } = query
   if (![offset, limit].every((n) => Number.isInteger(n) && n >= 0 && n <= 0xffff_ffff)) {
@@ -130,6 +164,12 @@ export function queryItems(items: Item[], query: ListQuery = {}): ItemPage {
     const searchable = fold([item.name, item.target, item.memo, ...item.tags, ...item.aliases].join('\u001f'))
     return terms.every((term) => searchable.includes(term))
   })
+  if (sort === 'relevance') {
+    const ranked = matches.map((item) => ({ item, rank: relevance(item, terms) }))
+    ranked.sort((a, b) => a.rank - b.rank || Number(b.item.favorite) - Number(a.item.favorite) ||
+      a.item.position - b.item.position || compareText(a.item.id, b.item.id))
+    return { items: ranked.slice(offset, offset + limit).map(({ item }) => item), total: matches.length }
+  }
   const direction = query.descending ? -1 : 1
   const ranked = matches.map((item) => ({ item, key: sortValue(item, sort) }))
   ranked.sort((a, b) => {

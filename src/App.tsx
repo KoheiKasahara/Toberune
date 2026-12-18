@@ -22,6 +22,37 @@ type Panel = { type: 'edit'; item?: Item } | { type: 'folder'; task: FolderTask 
   { type: 'delete' | 'move'; ids: string[]; query: ListQuery }
 type Menu = ({ type: 'items'; item: Item; ids: string[] } | { type: 'folder'; folder: Folder }) & { x: number; y: number }
 const home: Location = { scope: 'all', folderId: null }
+// Below this width the folder tree becomes a drawer opened from the title bar.
+const narrowQuery = '(max-width: 899px)'
+
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => typeof matchMedia === 'function' && matchMedia(query).matches)
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return
+    const list = matchMedia(query)
+    const update = () => setMatches(list.matches)
+    update()
+    list.addEventListener('change', update)
+    return () => list.removeEventListener('change', update)
+  }, [query])
+  return matches
+}
+
+function useMainMaximized() {
+  const [maximized, setMaximized] = useState(false)
+  useEffect(() => {
+    if (api.mode !== 'desktop') return
+    let live = true
+    let stop: (() => void) | undefined
+    void api.onMainMaximized(value => { if (live) setMaximized(value) }).then(unlisten => {
+      if (live) stop = unlisten
+      else unlisten()
+    }).catch(() => {})
+    void api.isMainMaximized().then(value => { if (live) setMaximized(value) }).catch(() => {})
+    return () => { live = false; stop?.() }
+  }, [])
+  return maximized
+}
 const sorts: Record<SortKey, string> = { manual: '手動順', name: '名前順', kind: '種別順', target: 'リンク先順', tags: 'タグ順' }
 
 interface ManagerProps {
@@ -71,6 +102,12 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
   const [panel, setPanel] = useState<Panel | null>(null)
   const [menu, setMenu] = useState<Menu | null>(null)
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
+  const narrow = useMediaQuery(narrowQuery)
+  const [drawer, setDrawer] = useState(false)
+  const drawerOpen = narrow && drawer
+  const maximized = useMainMaximized()
+  const drawerToggle = useRef<HTMLButtonElement>(null)
+  const sidebar = useRef<HTMLElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const searchField = useRef<HTMLInputElement>(null)
   const collection = useRef<CollectionHandle>(null)
@@ -145,7 +182,17 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     select(new Set())
     void saveSettings({ sort, descending }).catch(onError)
   }
+  useEffect(() => { if (!narrow) setDrawer(false) }, [narrow])
+  useEffect(() => {
+    if (drawerOpen) sidebar.current?.querySelector<HTMLElement>('.nav')?.focus()
+  }, [drawerOpen])
+  function closeDrawer(restoreFocus = true) {
+    if (!drawerOpen) return
+    setDrawer(false)
+    if (restoreFocus) drawerToggle.current?.focus()
+  }
   function navigate(next: Location) {
+    closeDrawer()
     setLocation(next)
     setSearch('')
     setKind('')
@@ -306,20 +353,30 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
       { label: '削除', run: () => act('delete', ids) },
     ]
   }
-  function openResident(mode: Parameters<typeof showResidentWindow>[0]) { void showResidentWindow(mode).catch(onError) }
+  function openResident(mode: Parameters<typeof showResidentWindow>[0]) {
+    if (mode !== 'minimize' && mode !== 'close') closeDrawer(false)
+    void showResidentWindow(mode).catch(onError)
+  }
   const firstFolder = folders.find(folder => folder.parentId === null)
   return <div id="app" className="manager app" {...drag}>
     <header className="titlebar" data-tauri-drag-region="">
+      {narrow && <button ref={drawerToggle} className="drawer-toggle" title="ナビゲーション"
+        aria-label={drawerOpen ? 'ナビゲーションを閉じる' : 'ナビゲーションを開く'} aria-expanded={drawerOpen}
+        aria-controls="manager-sidebar" onClick={() => drawerOpen ? closeDrawer() : setDrawer(true)}>☰</button>}
       <span className="logo" data-tauri-drag-region="">T·</span>
       <strong data-tauri-drag-region="">Toberune</strong>
       <small data-tauri-drag-region="">LOCAL WORKSPACE</small><div className="spacer" data-tauri-drag-region="" />
       <button title="設定" aria-label="設定を開く" onClick={() => openResident('settings')}>⚙</button>
       <button title="最小化" aria-label="最小化" onClick={() => openResident('minimize')}>−</button>
+      {api.mode === 'desktop' && <button title={maximized ? '元に戻す' : '最大化'} aria-label={maximized ? '元に戻す' : '最大化'}
+        onClick={() => { void api.toggleMaximizeMain().catch(onError) }}>{maximized ? '❐' : '□'}</button>}
       <button title="閉じる" aria-label="閉じる" onClick={() => openResident('close')}>×</button>
     </header>
     <div className="layout">
-      <Sidebar location={location} folders={folders} navigate={navigate} menu={folderMenu} showWindow={openResident}
-        create={parentId => setPanel({ type: 'folder', task: { type: 'create', parentId } })} />
+      {drawerOpen && <div className="drawer-backdrop" onClick={() => closeDrawer()} />}
+      <Sidebar ref={sidebar} drawer={narrow} hidden={narrow && !drawerOpen} onEscape={() => closeDrawer()}
+        location={location} folders={folders} navigate={navigate} menu={folderMenu} showWindow={openResident}
+        create={parentId => { closeDrawer(false); setPanel({ type: 'folder', task: { type: 'create', parentId } }) }} />
       <main className="main">
         <nav className="tabs" aria-label="クイックアクセス">
           <button className={location.scope === 'all' ? 'active' : ''} onClick={() => navigate(home)}>ホーム</button>

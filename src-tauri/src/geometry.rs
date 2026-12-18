@@ -117,6 +117,21 @@ pub fn restore(app: &AppHandle, win: &WebviewWindow, mode: &str) -> NativeResult
     Ok(())
 }
 
+/// Center quick search horizontally on the monitor under the pointer, a fifth
+/// of the way down its work area. The window keeps its current size.
+pub fn place_quick(app: &AppHandle, win: &WebviewWindow) -> NativeResult<()> {
+    let pointer = app.cursor_position().ok()
+        .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten());
+    let monitor = match pointer { Some(m) => m, None => monitor_for(app, None)? };
+    let scale = win.scale_factor().map_err(failure)?;
+    let size = win.inner_size().map_err(failure)?;
+    let (width, height) = (size.width as f64 / scale, size.height as f64 / scale);
+    let (w, h) = work_size(&monitor);
+    let bounds = Bounds { monitor: monitor.name().cloned(), left: ((w - width) / 2.).max(0.),
+        top: (h * 0.2).min(h - height).max(0.), width, height, maximized: false };
+    apply(win, &monitor, &bounds)
+}
+
 pub fn resize_float(app: &AppHandle, win: &WebviewWindow, mode: &str, expanded: bool, detailed: bool, pins: u32) -> NativeResult<()> {
     let monitor = match win.current_monitor().map_err(failure)? { Some(m)=>m, None=>monitor_for(app,None)? };
     let mut bounds = capture(win,&monitor)?;

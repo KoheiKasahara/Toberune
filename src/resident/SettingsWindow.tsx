@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
-import { api } from '../api'
-import type { Settings } from '../api'
+import { api, searchEngineLabels } from '../api'
+import type { SearchEngine, Settings } from '../api'
 import { acceleratorFromEvent } from './hotkey'
 import { describeError } from './launch'
 import { showNotice } from './navigation'
 
-type Options = Pick<Settings, 'closeAction' | 'autostart' | 'startupMode' | 'floatMode' | 'alwaysOnTop' | 'theme' | 'hotkey'>
+type Options = Pick<Settings, 'closeAction' | 'autostart' | 'startupMode' | 'floatMode' | 'alwaysOnTop' | 'theme' | 'hotkey' |
+  'searchEngine'>
 
 interface Props {
   settings: Settings
@@ -134,13 +135,19 @@ export function SettingsWindow({ settings, onSaved, onClose }: Props) {
             </div>
           </div>
           {recording && <p id="record-help" role="status">使いたいキーを押してください。Esc で取り消します。</p>}
+          <label className="resident-setting"><span>高速検索の Web 検索</span>
+            <select value={form.searchEngine} onChange={e => edit('searchEngine', e.target.value as SearchEngine)}>
+              {Object.entries(searchEngineLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
           <div className="resident-shortcuts">
             <span>通常画面で検索</span><kbd>Ctrl + F</kbd>
             <span>リンクを追加</span><kbd>Ctrl + N</kbd>
             <span>選択したリンクを編集</span><kbd>F2</kbd>
             <span>高速検索の候補を選択</span><kbd>↑ / ↓</kbd>
-            <span>選択したリンクを起動</span><kbd>Enter</kbd>
-            <span>高速検索を閉じる</span><kbd>Esc</kbd>
+            <span>選択したリンク・URL を開く</span><kbd>Enter</kbd>
+            <span>入力した語を Web で検索</span><kbd>Ctrl + Enter</kbd>
+            <span>高速検索を閉じる</span><kbd>Esc / ホットキー</kbd>
           </div>
         </fieldset>
         {api.mode === 'mock' && <p className="resident-mock-note">ホットキーはこのページ内で有効です。Windows の常駐操作はブラウザ上で再現します。</p>}
