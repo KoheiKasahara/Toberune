@@ -84,6 +84,16 @@ export function webUrlFromInput(value: string): string | null {
     return null
   }
 }
+/**
+ * Pasted text as link targets: one URL or absolute path per line. The quotes
+ * that Explorer's "Copy as path" adds are removed, and a bare www. host gets https://.
+ */
+export function targetsFromText(text: string): string[] {
+  return text.split(/\r\n|[\r\n]/u).map((line) => {
+    const value = line.trim().replace(/^"([^"]+)"$/u, '$1').trim()
+    return webUrlFromInput(value) ?? value
+  }).filter(Boolean)
+}
 export function cleanName(value: string): string {
   const name = value.trim()
   if (!name || /\p{Cc}/u.test(name)) throw new Error('名前を入力してください。制御文字は使用できません。')

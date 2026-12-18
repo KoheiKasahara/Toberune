@@ -53,9 +53,43 @@ pub async fn set_favorite(app: AppHandle, id: String, favorite: bool) -> NativeR
 pub async fn duplicate_items(app: AppHandle, ids: Vec<String>) -> NativeResult<Vec<Item>> {
     query(app, true, move |s| s.duplicate_items(&ids)).await
 }
+/// A deletion up to this size can be undone once. Larger batches are not kept
+/// in memory while the app stays resident.
+const UNDO_LIMIT: usize = 1000;
+
+/// Returns whether `undo_delete` can restore this batch.
 #[tauri::command]
-pub async fn delete_items(app: AppHandle, ids: Vec<String>) -> NativeResult<()> {
-    query(app, true, move |s| s.delete_items(&ids)).await
+pub async fn delete_items(app: AppHandle, ids: Vec<String>) -> NativeResult<bool> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let removed = locked(&state.store)?.remove_items(&ids).map_err(failure)?;
+        let undoable = removed.len() <= UNDO_LIMIT;
+        *locked(&state.deleted)? = if undoable { removed } else { Vec::new() };
+        let _ = app.emit("data-changed", ());
+        Ok(undoable)
+    }).await
+}
+/// Restores the most recent deletion with its IDs and order.
+#[tauri::command]
+pub async fn undo_delete(app: AppHandle) -> NativeResult<usize> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let items = std::mem::take(&mut *locked(&state.deleted)?);
+        if items.is_empty() {
+            return Err("元に戻せる削除はありません。".into());
+        }
+        let restored = locked(&state.store)?.restore_items(&items);
+        match restored {
+            Ok(rows) => {
+                let _ = app.emit("data-changed", ());
+                Ok(rows.len())
+            }
+            Err(error) => {
+                *locked(&state.deleted)? = items;
+                Err(failure(error))
+            }
+        }
+    }).await
 }
 #[tauri::command]
 pub async fn move_items(app: AppHandle, ids: Vec<String>, folder_id: Option<String>, before_id: Option<String>) -> NativeResult<()> {

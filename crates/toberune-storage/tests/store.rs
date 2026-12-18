@@ -398,3 +398,39 @@ fn version_three_databases_refold_kana_and_fill_alias_keys() {
     assert_eq!(keys, ("ギジロク".into(), "トベルネ".into(), 1));
     assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
 }
+
+#[test]
+fn removed_items_restore_with_their_ids_order_and_attributes() {
+    let mut store = Store::in_memory().unwrap();
+    let folder = store.create_folder("仕事", None).unwrap();
+    let mut detailed = draft("詳細", Some(&folder.id));
+    detailed.tags = vec!["月次".into()];
+    detailed.aliases = vec!["しょうさい".into()];
+    detailed.memo = "手順".into();
+    detailed.favorite = true;
+    detailed.pinned = true;
+    let items = store.create_items(&[draft("先頭", None), detailed, draft("末尾", Some(&folder.id))]).unwrap();
+    let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+
+    let removed = store.remove_items(&ids[..2]).unwrap();
+    assert_eq!(removed, items[..2]);
+    assert_eq!(store.list(&ListQuery::default()).unwrap().total, 1);
+    // A deleted folder sends its restored links to the top level.
+    store.delete_folder(&folder.id).unwrap();
+    let restored = store.restore_items(&removed).unwrap();
+    assert_eq!(restored[0], items[0]);
+    assert_eq!(restored[1].id, items[1].id);
+    assert_eq!(restored[1].position, items[1].position);
+    assert_eq!(restored[1].input.folder_id, None);
+    assert_eq!(restored[1].input.tags, ["月次"]);
+    assert!(restored[1].input.pinned && restored[1].input.favorite);
+    let page = store.list(&ListQuery::default()).unwrap();
+    assert_eq!(page.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ids);
+    assert_eq!(store.list(&find("しょうさい")).unwrap().total, 1);
+    assert_eq!(store.list(&ListQuery { scope: Scope::Pinned, ..Default::default() }).unwrap().total, 1);
+
+    // Restoring twice, or a missing ID, changes nothing.
+    assert!(matches!(store.restore_items(&removed), Err(StoreError::Invalid(_))));
+    assert!(matches!(store.remove_items(&[ids[0].clone(), "missing".into()]), Err(StoreError::ItemNotFound)));
+    assert_eq!(store.list(&ListQuery::default()).unwrap().total, 3);
+}

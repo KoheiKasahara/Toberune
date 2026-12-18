@@ -23,14 +23,26 @@ fn next_position(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM items", [], |r| r.get(0))?)
 }
 
+/// How a row is written: a new ID, a restored ID, or an existing row.
+#[derive(Clone, Copy)]
+enum Row<'a> {
+    New,
+    Restore(&'a str),
+    Update(&'a str),
+}
+
 fn write_item(
     conn: &Connection,
-    id: Option<&str>,
+    row: Row<'_>,
     input: &ItemInput,
     position: i64,
 ) -> Result<Item> {
     let input = input.cleaned()?;
-    let sql = if id.is_some() { UPDATE } else { INSERT };
+    let (sql, id) = match row {
+        Row::New => (INSERT, None),
+        Row::Restore(id) => (INSERT, Some(id)),
+        Row::Update(id) => (UPDATE, Some(id)),
+    };
     let (id, position) = conn.prepare_cached(sql)?.query_row(
         params![
             id, input.folder_id, input.name, input.target, input.kind.as_str(), input.memo,
@@ -83,7 +95,7 @@ impl Store {
     pub fn create_item(&mut self, input: &ItemInput) -> Result<Item> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_folder(&tx, input.folder_id.as_deref())?;
-        let item = write_item(&tx, None, input, next_position(&tx)?)?;
+        let item = write_item(&tx, Row::New, input, next_position(&tx)?)?;
         tx.commit()?;
         Ok(item)
     }
@@ -97,7 +109,7 @@ impl Store {
             if folders.insert(input.folder_id.as_deref()) {
                 ensure_folder(&tx, input.folder_id.as_deref())?;
             }
-            items.push(write_item(&tx, None, input, first + index as i64)?);
+            items.push(write_item(&tx, Row::New, input, first + index as i64)?);
         }
         tx.commit()?;
         Ok(items)
@@ -106,7 +118,7 @@ impl Store {
     pub fn update_item(&mut self, id: &str, input: &ItemInput) -> Result<Item> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_folder(&tx, input.folder_id.as_deref())?;
-        let item = write_item(&tx, Some(id), input, next_position(&tx)?)?;
+        let item = write_item(&tx, Row::Update(id), input, next_position(&tx)?)?;
         tx.commit()?;
         Ok(item)
     }
@@ -137,25 +149,54 @@ impl Store {
         for (index, id) in ids.iter().enumerate() {
             let mut input = item_by_id(&tx, id)?.input;
             input.name.push_str(" のコピー");
-            copies.push(write_item(&tx, None, &input, first + index as i64)?);
+            copies.push(write_item(&tx, Row::New, &input, first + index as i64)?);
         }
         tx.commit()?;
         Ok(copies)
     }
 
     pub fn delete_items(&mut self, ids: &[String]) -> Result<()> {
+        self.remove_items(ids).map(drop)
+    }
+
+    /// Delete the items and return their rows, so a caller can restore them.
+    pub fn remove_items(&mut self, ids: &[String]) -> Result<Vec<Item>> {
         check_ids(ids)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut removed = Vec::with_capacity(ids.len());
         {
             let mut statement = tx.prepare_cached("DELETE FROM items WHERE id = ?")?;
             for id in ids {
-                if statement.execute([id])? == 0 {
-                    return Err(StoreError::ItemNotFound);
-                }
+                removed.push(item_by_id(&tx, id)?);
+                statement.execute([id])?;
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(removed)
+    }
+
+    /// Put removed rows back with their IDs and manual positions. A row whose
+    /// folder has been deleted since returns to the top level.
+    pub fn restore_items(&mut self, items: &[Item]) -> Result<Vec<Item>> {
+        let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+        check_ids(&ids)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut restored = Vec::with_capacity(items.len());
+        for item in items {
+            let exists: bool = tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM items WHERE id = ?)")?
+                .query_row([&item.id], |row| row.get(0))?;
+            if exists {
+                return Err(StoreError::Invalid("同じ項目がすでにあるため元に戻せません。"));
+            }
+            let mut input = item.input.clone();
+            match ensure_folder(&tx, input.folder_id.as_deref()) {
+                Err(StoreError::FolderNotFound) => input.folder_id = None,
+                other => other?,
+            }
+            restored.push(write_item(&tx, Row::Restore(&item.id), &input, item.position)?);
+        }
+        tx.commit()?;
+        Ok(restored)
     }
 
     /// The destination is expressed by a stable sibling ID, including when the

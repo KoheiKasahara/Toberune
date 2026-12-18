@@ -52,7 +52,7 @@ impl Settings {
     }
 
     pub fn validate(&self) -> NativeResult<()> {
-        if !matches!(self.theme.as_str(), "light" | "dark") || !matches!(self.view.as_str(), "list" | "cards")
+        if !matches!(self.theme.as_str(), "light" | "dark" | "system") || !matches!(self.view.as_str(), "list" | "cards")
             || !matches!(self.close_action.as_str(), "tray" | "float" | "exit")
             || !matches!(self.startup_mode.as_str(), "main" | "tray" | "float")
             || !matches!(self.float_mode.as_str(), "dock" | "button" | "edge")

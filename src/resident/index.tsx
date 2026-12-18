@@ -124,7 +124,17 @@ export function ResidentRoot() {
   }, [retry])
 
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = activeSettings.theme
+    const root = document.documentElement
+    if (activeSettings.theme !== 'system' || typeof matchMedia !== 'function') {
+      root.dataset.theme = activeSettings.theme === 'system' ? 'light' : activeSettings.theme
+      return
+    }
+    // Follows the Windows app mode while the windows stay open.
+    const dark = matchMedia('(prefers-color-scheme: dark)')
+    const apply = () => { root.dataset.theme = dark.matches ? 'dark' : 'light' }
+    apply()
+    dark.addEventListener('change', apply)
+    return () => dark.removeEventListener('change', apply)
   }, [activeSettings.theme])
   useLayoutEffect(() => {
     if (route !== 'main' && route !== 'settings') return
