@@ -94,19 +94,29 @@ fn open(app: &AppHandle, kind: &str, prefs: &Settings) -> NativeResult<()> {
         win
     } else {
         let url = WebviewUrl::App(format!("index.html?window={kind}").into());
-        let win = WebviewWindowBuilder::new(app,kind,url)
+        let mut builder = WebviewWindowBuilder::new(app,kind,url)
             .title(title).visible(false).decorations(matches!(kind,"settings"|"quick"))
             .resizable(kind!="float").skip_taskbar(matches!(kind,"float"|"quick"))
             .always_on_top(kind=="quick" || kind=="float" && prefs.always_on_top).shadow(kind!="float")
             .on_navigation(|url| matches!((url.scheme(),url.host_str()),("tauri",Some("localhost"))|("http",Some("tauri.localhost"))) ||
                 (!cfg!(feature="custom-protocol") && url.scheme()=="http" && url.host_str()==Some("localhost") && url.port()==Some(1420)))
-            .on_new_window(|_,_| NewWindowResponse::Deny).build().map_err(failure)?;
+            .on_new_window(|_,_| NewWindowResponse::Deny);
+        // Narrow side-by-side use stays readable: the list switches to its compact layout.
+        match kind {
+            "main" => builder = builder.min_inner_size(400.,300.),
+            "quick" => builder = builder.min_inner_size(360.,200.),
+            _ => {}
+        }
+        let win = builder.build().map_err(failure)?;
         if let Err(e) = geometry::restore(app,&win,&prefs.float_mode) {
             let _ = win.destroy();
             return Err(e);
         }
         win
     };
+    // Quick search follows the pointer to its monitor. Its restored position
+    // remains when the pointer or monitor cannot be read.
+    if kind == "quick" { let _ = geometry::place_quick(app,&window); }
     window.show().map_err(failure)?;
     if kind == "main" { *locked(&app.state::<AppState>().hidden_main_since)? = None; }
     window.set_focus().map_err(failure)?;
@@ -119,6 +129,32 @@ pub fn show(app: &AppHandle, kind: &str) -> NativeResult<()> {
     let _transition = locked(&state.window_gate)?;
     let prefs = locked(&state.prefs)?.clone();
     open(app,kind,&prefs)
+}
+
+/// The hotkey opens quick search, or closes it when it is already in front.
+pub fn toggle_quick(app: &AppHandle) -> NativeResult<()> {
+    let state = app.state::<AppState>();
+    let _transition = locked(&state.window_gate)?;
+    if let Some(win) = app.get_webview_window("quick") {
+        if win.is_visible().map_err(failure)? && win.is_focused().map_err(failure)? {
+            return dismiss(app,"quick",false);
+        }
+    }
+    let prefs = locked(&state.prefs)?.clone();
+    open(app,"quick",&prefs)
+}
+
+/// Quick search closes when another window takes focus. The check runs after
+/// the event is queued, so a window shown again in the meantime stays open.
+pub fn close_unfocused_quick(app: &AppHandle) -> NativeResult<()> {
+    let state = app.state::<AppState>();
+    let _transition = locked(&state.window_gate)?;
+    if let Some(win) = app.get_webview_window("quick") {
+        if win.is_visible().map_err(failure)? && !win.is_focused().map_err(failure)? {
+            return dismiss(app,"quick",false);
+        }
+    }
+    Ok(())
 }
 
 pub fn hide(app: &AppHandle, kind: &str) -> NativeResult<()> {
@@ -212,4 +248,25 @@ pub fn start_float_drag(window: WebviewWindow) -> NativeResult<()> {
 pub fn minimize_main(app: AppHandle) -> NativeResult<()> {
     if let Some(win) = app.get_webview_window("main") { win.minimize().map_err(failure)?; }
     Ok(())
+}
+#[tauri::command]
+pub fn toggle_maximize_main(app: AppHandle) -> NativeResult<()> {
+    if let Some(win) = app.get_webview_window("main") {
+        let result = if win.is_maximized().map_err(failure)? { win.unmaximize() } else { win.maximize() };
+        result.map_err(failure)?;
+    }
+    Ok(())
+}
+#[tauri::command]
+pub fn is_main_maximized(app: AppHandle) -> NativeResult<bool> {
+    app.get_webview_window("main").map_or(Ok(false), |win| win.is_maximized().map_err(failure))
+}
+/// Report maximize changes of the main window to its title bar button.
+pub fn track_main_maximized(window: &tauri::Window) {
+    let Ok(maximized) = window.is_maximized() else { return };
+    if let Some(state) = window.app_handle().try_state::<AppState>() {
+        if state.main_maximized.swap(maximized, Ordering::AcqRel) != maximized {
+            let _ = window.app_handle().emit_to("main", "main-maximized", maximized);
+        }
+    }
 }

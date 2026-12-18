@@ -21,6 +21,7 @@ pub struct Settings {
     pub startup_mode: String,
     pub float_mode: String,
     pub always_on_top: bool,
+    pub search_engine: String,
 }
 
 impl Default for Settings {
@@ -29,17 +30,34 @@ impl Default for Settings {
             theme: "light".into(), view: "list".into(), sort: SortKey::Manual,
             descending: false, column_widths: BTreeMap::new(), hotkey: "Ctrl+Alt+Space".into(),
             close_action: "tray".into(), autostart: false, startup_mode: "main".into(),
-            float_mode: "dock".into(), always_on_top: true,
+            float_mode: "dock".into(), always_on_top: true, search_engine: "google".into(),
         }
     }
 }
 
 impl Settings {
+    /// The address of the configured search engine for a quick-search query.
+    pub fn search_url(&self, text: &str) -> NativeResult<tauri::Url> {
+        let base = match self.search_engine.as_str() {
+            "google" => "https://www.google.com/search",
+            "bing" => "https://www.bing.com/search",
+            "duckduckgo" => "https://duckduckgo.com/",
+            _ => return Err("設定で Web 検索に使うサイトを選んでください。".into()),
+        };
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > 2048 || text.chars().any(char::is_control) {
+            return Err("検索する語を確認してください。".into());
+        }
+        tauri::Url::parse_with_params(base, [("q", text)]).map_err(failure)
+    }
+
     pub fn validate(&self) -> NativeResult<()> {
         if !matches!(self.theme.as_str(), "light" | "dark") || !matches!(self.view.as_str(), "list" | "cards")
             || !matches!(self.close_action.as_str(), "tray" | "float" | "exit")
             || !matches!(self.startup_mode.as_str(), "main" | "tray" | "float")
-            || !matches!(self.float_mode.as_str(), "dock" | "button" | "edge") {
+            || !matches!(self.float_mode.as_str(), "dock" | "button" | "edge")
+            || !matches!(self.search_engine.as_str(), "google" | "bing" | "duckduckgo" | "none")
+            || self.sort == SortKey::Relevance {
             return Err("表示設定の値が正しくありません。".into());
         }
         if self.column_widths.iter().any(|(key, width)|
@@ -163,4 +181,33 @@ fn apply(app: &AppHandle, patch: Map<String, Value>, explicit_save: bool) -> Nat
     *locked(&state.prefs)? = next.clone();
     let _ = app.emit("settings-changed", ());
     Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_urls_encode_the_query_and_respect_the_engine() {
+        let mut settings = Settings::default();
+        let url = settings.search_url(" 議事録 & a+b ").unwrap();
+        assert_eq!(url.host_str(), Some("www.google.com"));
+        assert_eq!(url.query_pairs().next().unwrap().1, "議事録 & a+b");
+        settings.search_engine = "duckduckgo".into();
+        assert_eq!(settings.search_url("x").unwrap().as_str(), "https://duckduckgo.com/?q=x");
+        settings.search_engine = "none".into();
+        assert!(settings.search_url("x").is_err());
+        assert!(Settings::default().search_url("  ").is_err());
+    }
+
+    #[test]
+    fn relevance_and_unknown_engines_are_not_saved_settings() {
+        let mut settings = Settings::default();
+        settings.sort = SortKey::Relevance;
+        assert!(settings.validate().is_err());
+        let mut settings = Settings::default();
+        settings.search_engine = "example".into();
+        assert!(settings.validate().is_err());
+        assert!(Settings::default().validate().is_ok());
+    }
 }

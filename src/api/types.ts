@@ -6,6 +6,10 @@ export const kindLabels = {
 export type ItemKind = keyof typeof kindLabels
 export type Scope = 'all' | 'folder' | 'favorites' | 'pinned'
 export type SortKey = 'manual' | 'name' | 'kind' | 'target' | 'tags'
+/** Relevance ranks name and alias matches for quick search. It is never a saved list order. */
+export type ListSort = SortKey | 'relevance'
+export const searchEngineLabels = { google: 'Google', bing: 'Bing', duckduckgo: 'DuckDuckGo', none: '使わない' } as const
+export type SearchEngine = keyof typeof searchEngineLabels
 export type Column = 'name' | 'kind' | 'target' | 'tags'
 export type RuntimeMode = 'desktop' | 'mock' | 'unavailable'
 export type WindowKind = 'main' | 'quick' | 'float' | 'settings' | 'tray'
@@ -40,7 +44,7 @@ export interface ListQuery {
   folderId?: string | null
   text?: string
   kind?: ItemKind | null
-  sort?: SortKey
+  sort?: ListSort
   descending?: boolean
   offset?: number
   limit?: number
@@ -59,11 +63,12 @@ export interface Settings {
   startupMode: 'main' | 'tray' | 'float'
   floatMode: 'dock' | 'button' | 'edge'
   alwaysOnTop: boolean
+  searchEngine: SearchEngine
 }
 export const defaultSettings: Readonly<Settings> = {
   theme: 'light', view: 'list', sort: 'manual', descending: false, columnWidths: {},
   hotkey: 'Ctrl+Alt+Space', closeAction: 'tray', autostart: false,
-  startupMode: 'main', floatMode: 'dock', alwaysOnTop: true,
+  startupMode: 'main', floatMode: 'dock', alwaysOnTop: true, searchEngine: 'google',
 }
 export interface LauncherApi {
   readonly mode: RuntimeMode
@@ -84,6 +89,10 @@ export interface LauncherApi {
   moveFolder(id: string, parentId: string | null, beforeId?: string | null): Promise<void>
   deleteFolder(id: string): Promise<void>
   launchItem(id: string, confirmed?: boolean, expected?: LaunchTarget): Promise<LaunchResult>
+  /** Opens an unregistered HTTP(S) URL typed into quick search. */
+  openUrl(url: string): Promise<LaunchResult>
+  /** Searches the text with the configured search engine in the default browser. */
+  webSearch(text: string): Promise<LaunchResult>
   detectKind(target: string): Promise<ItemKind>
   itemIcon(id: string): Promise<string | null>
   importPaths(paths: string[], folderId: string | null): Promise<Item[]>
@@ -102,5 +111,8 @@ export interface LauncherApi {
   setFloatExpanded(expanded: boolean, detailed?: boolean, pinCount?: number): Promise<void>
   startFloatDrag(): Promise<void>
   minimizeMain(): Promise<void>
+  toggleMaximizeMain(): Promise<void>
+  isMainMaximized(): Promise<boolean>
+  onMainMaximized(handler: (maximized: boolean) => void): Promise<Unsubscribe>
   exitApp(): Promise<void>
 }

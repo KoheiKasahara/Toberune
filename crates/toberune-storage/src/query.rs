@@ -103,17 +103,20 @@ impl Store {
                     values.clear();
                 }
             }
-            let sort_column = match query.sort {
-                SortKey::Manual => "position",
-                SortKey::Name => "name_key",
-                SortKey::Kind => "kind",
-                SortKey::Target => "target_key",
-                SortKey::Tags => "tags_key",
+            let order = if query.sort == SortKey::Relevance {
+                relevance_order(&normalized, &mut values)
+            } else {
+                let sort_column = match query.sort {
+                    SortKey::Manual | SortKey::Relevance => "position",
+                    SortKey::Name => "name_key",
+                    SortKey::Kind => "kind",
+                    SortKey::Target => "target_key",
+                    SortKey::Tags => "tags_key",
+                };
+                let direction = if query.descending { "DESC" } else { "ASC" };
+                format!("{sort_column} {direction}, id {direction}")
             };
-            let direction = if query.descending { "DESC" } else { "ASC" };
-            let sql = format!(
-                "SELECT {COLUMNS} FROM {page_source}{filter} ORDER BY {sort_column} {direction}, id {direction} LIMIT ? OFFSET ?"
-            );
+            let sql = format!("SELECT {COLUMNS} FROM {page_source}{filter} ORDER BY {order} LIMIT ? OFFSET ?");
             values.push(i64::from(query.limit).into());
             values.push(i64::from(query.offset).into());
             items = tx.prepare_cached(&sql)?
@@ -123,4 +126,25 @@ impl Store {
         tx.commit()?;
         Ok(ItemPage { items, total })
     }
+}
+
+/// Name and alias matches come first: exact name, then a name or alias that
+/// starts with the phrase, then one that contains it, then one containing every
+/// term. Favorites and the manual order break ties.
+fn relevance_order(normalized: &str, values: &mut Vec<Value>) -> String {
+    let terms: Vec<&str> = normalized.split_whitespace().collect();
+    if terms.is_empty() {
+        return "favorite DESC, position ASC, id ASC".into();
+    }
+    let phrase = terms.join(" ");
+    // Six placeholders below take the whole phrase, then one per term.
+    values.extend(std::iter::repeat_n(Value::from(phrase), 6));
+    values.extend(terms.iter().map(|term| Value::from((*term).to_owned())));
+    let every_term = vec!["instr(name_key || char(31) || aliases_key, ?) > 0"; terms.len()].join(" AND ");
+    format!(
+        "CASE WHEN name_key = ? THEN 0 \
+         WHEN substr(name_key, 1, length(?)) = ? OR instr(char(31) || aliases_key, char(31) || ?) > 0 THEN 1 \
+         WHEN instr(name_key, ?) > 0 OR instr(aliases_key, ?) > 0 THEN 2 \
+         WHEN {every_term} THEN 3 ELSE 4 END, favorite DESC, position ASC, id ASC"
+    )
 }

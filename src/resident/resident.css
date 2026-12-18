@@ -61,7 +61,15 @@
 .resident-results [role=option]:hover { background: var(--hover); }
 .resident-results [role=option][aria-selected=true] { background: var(--selected); }
 .resident-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The name keeps priority. The link target fills the remainder up to 45%. */
+.resident-results .resident-item-name { flex: 0 1 auto; }
+.resident-item-target {
+  flex: 0 1 auto; min-width: 0; max-width: 45%; margin-left: auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px;
+}
 .resident-kind { margin-left: auto; flex: 0 0 auto; font-size: 11px; }
+.resident-item-target + .resident-kind { margin-left: 0; }
+.resident-special .typeicon { color: var(--accent); }
 .resident-empty { margin: 6px 10px; font-size: 12px; }
 .resident-search-footer {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px;

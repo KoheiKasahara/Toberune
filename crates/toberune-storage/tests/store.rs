@@ -48,7 +48,7 @@ fn migrates_on_first_open_and_data_survives_reopen() {
     assert_eq!(store.list(&find("example")).unwrap().total, 0);
     drop(store);
     let conn = Connection::open(path).unwrap();
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 3);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
     assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
 }
 
@@ -327,4 +327,74 @@ fn folder_reorder_rejects_invalid_anchors_and_rolls_back_partial_writes() {
     ).unwrap();
     assert!(db.move_folder_before(&moving.id, None, Some(&anchor.id)).is_err());
     assert_eq!(second.folders().unwrap(), before);
+}
+
+fn web(name: &str, position_hint: &str) -> ItemInput {
+    ItemInput {
+        target: format!("https://example.test/{position_hint}"),
+        kind: ItemKind::Web,
+        ..draft(name, None)
+    }
+}
+
+#[test]
+fn relevance_ranks_name_and_alias_matches_before_other_fields() {
+    let mut db = Store::in_memory().unwrap();
+    let mut memo = web("メモ帳", "1");
+    memo.memo = "code".into();
+    let mut alias = web("設計", "3");
+    alias.aliases = vec!["Codex 設計".into()];
+    let mut favorite = web("Code review", "6");
+    favorite.favorite = true;
+    let mut tagged = web("資料", "7");
+    tagged.tags = vec!["code".into()];
+    let inputs = [memo, web("Visual Studio Code", "2"), alias, web("code", "4"), web("Codeberg", "5"), favorite, tagged];
+    let ids: Vec<String> = db.create_items(&inputs).unwrap().into_iter().map(|item| item.id).collect();
+    let order = |db: &Store, text: &str, limit: u32| -> Vec<usize> {
+        let query = ListQuery { text: text.into(), sort: SortKey::Relevance, limit, ..Default::default() };
+        db.list(&query).unwrap().items.iter().map(|item| ids.iter().position(|id| *id == item.id).unwrap() + 1).collect()
+    };
+    // Exact, then prefix (favorite first, then alias prefix), contains, and other fields.
+    assert_eq!(order(&db, "CODE", 100), [4, 6, 3, 5, 2, 1, 7]);
+    assert_eq!(order(&db, "co", 3), [6, 3, 4]);
+    assert_eq!(order(&db, "code 設計", 100), [3]);
+    assert_eq!(order(&db, "", 3), [6, 1, 2]);
+    // Every item matches the FTS term: the page still follows the ranking.
+    for (index, input) in inputs.iter().enumerate() {
+        let mut changed = input.clone();
+        changed.target = format!("https://code.example.test/{index}");
+        db.update_item(&ids[index], &changed).unwrap();
+    }
+    assert_eq!(order(&db, "code", 2), [4, 6]);
+}
+
+#[test]
+fn version_three_databases_refold_kana_and_fill_alias_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v3.sqlite");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(include_str!("../src/schema.sql")).unwrap();
+    conn.execute_batch(include_str!("../src/dock-pins.sql")).unwrap();
+    conn.execute_batch(include_str!("../src/args-settings.sql")).unwrap();
+    conn.execute_batch(
+        "INSERT INTO items (id, folder_id, name, target, kind, memo, tags, aliases, favorite,
+          position, name_key, target_key, tags_key, search_text)
+         VALUES ('old', NULL, 'ぎじろく', 'C:\\資料\\会議.txt', 'file', 'めも', '[\"かいぎ\"]', '[\"とべるね\"]', 0,
+                 0, 'ぎじろく', 'c:\\資料\\会議.txt', 'かいぎ', 'ぎじろく');",
+    ).unwrap();
+    drop(conn);
+    let db = Store::open(&path).unwrap();
+    for text in ["ギジロク", "ぎじろく", "ギジ", "トベルネ", "カイギ", "メモ"] {
+        assert_eq!(db.list(&find(text)).unwrap().total, 1, "{text}");
+    }
+    let query = ListQuery { text: "とべ".into(), sort: SortKey::Relevance, ..Default::default() };
+    assert_eq!(db.list(&query).unwrap().items[0].id, "old");
+    drop(db);
+    let conn = Connection::open(&path).unwrap();
+    let keys: (String, String, i64) = conn.query_row(
+        "SELECT name_key, aliases_key, (SELECT COUNT(*) FROM item_search WHERE item_search MATCH '\"ギジロ\"') FROM items",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).unwrap();
+    assert_eq!(keys, ("ギジロク".into(), "トベルネ".into(), 1));
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
 }

@@ -1,5 +1,5 @@
 import { prototypeCollection } from './fixtures'
-import { classifyTarget, cleanInput, cleanName, inputFromTarget, queryItems, validateDropTargets } from './model'
+import { classifyTarget, cleanInput, cleanName, inputFromTarget, queryItems, validateDropTargets, webUrlFromInput } from './model'
 import { simulateLaunch } from './mock-launch'
 import { persistentValue } from './mock-persistence'
 import type { MockStorage } from './mock-persistence'
@@ -175,6 +175,15 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       return collection.change((state) => insert(state, inputs))
     },
     launchItem: async (id, confirmed = false, expected) => simulateLaunch(byId(collection.read().items, id), confirmed, expected),
+    openUrl: async (url) => {
+      if (webUrlFromInput(url) !== url) throw new Error('HTTP(S) の URL を入力してください。')
+      return 'simulated'
+    },
+    webSearch: async (text) => {
+      if (!text.trim()) throw new Error('検索する語を入力してください。')
+      if (preferences.read().searchEngine === 'none') throw new Error('設定で Web 検索に使うサイトを選んでください。')
+      return 'simulated'
+    },
     itemIcon: async () => null,
     onDropPaths: async () => noListener(),
     getSettings: async () => structuredClone(preferences.read()),
@@ -205,6 +214,9 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       }
     },
     minimizeMain: async () => navigateMockWindow('tray'),
+    toggleMaximizeMain: async () => undefined,
+    isMainMaximized: async () => false,
+    onMainMaximized: async () => noListener(),
     exitApp: async () => requestExit(),
     setFloatExpanded: async () => undefined,
     startFloatDrag: async () => undefined,

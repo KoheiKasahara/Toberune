@@ -161,6 +161,30 @@ pub async fn launch_item(app: AppHandle, window: WebviewWindow, id: String, conf
     }).await
 }
 
+/// Typed quick-search addresses open only as ordinary web links: the same
+/// launch policy as a registered Web item, without any confirmation path.
+fn open_web(url: &str) -> NativeResult<&'static str> {
+    let plan = toberune_platform::prepare_launch(url, ItemKind::Web, &[], false)?;
+    if plan.confirmation_required || classify_target(url, false) != ItemKind::Web {
+        return Err("HTTP(S) の URL を入力してください。".into());
+    }
+    toberune_platform::launch(&plan)?;
+    Ok("opened")
+}
+
+#[tauri::command]
+pub async fn open_url(url: String) -> NativeResult<&'static str> {
+    blocking(move || open_web(url.trim())).await
+}
+
+#[tauri::command]
+pub async fn web_search(app: AppHandle, text: String) -> NativeResult<&'static str> {
+    blocking(move || {
+        let url = locked(&app.state::<AppState>().prefs)?.search_url(&text)?;
+        open_web(url.as_str())
+    }).await
+}
+
 // Only the active extraction occupies a blocking worker. Requests for the
 // same target recheck the LRU after the permit arrives and reuse its result.
 type IconKey = (String, ItemKind);

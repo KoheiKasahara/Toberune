@@ -3,7 +3,7 @@ import type { CSSProperties, KeyboardEvent, MouseEvent, Ref } from 'react'
 import { api, kindLabels } from '../api'
 import { queryItems } from '../api/model'
 import type { Item, ItemPage, ListQuery, Settings, SortKey } from '../api'
-import { Columns, gridColumns } from './Columns'
+import { Columns, COMPACT_WIDTH, gridColumns } from './Columns'
 import type { Column, Widths } from './Columns'
 import { ItemIcon } from './ItemIcon'
 
@@ -78,6 +78,8 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
   const [size, setSize] = useState({ width: 800, height: 600 })
   const [draft, setDraft] = useState<Widths | null>(null)
   const cards = settings.view === 'cards'
+  // A narrow window keeps the name and link target and drops the kind column.
+  const compact = !cards && size.width < COMPACT_WIDTH
   const columns = cards ? Math.max(1, Math.floor((size.width + GAP) / (180 + GAP))) : 1
   const pitch = cards ? CARD + GAP : ROW
   const visible = (Math.ceil(size.height / pitch) + 2 * OVERSCAN + 1) * columns
@@ -263,7 +265,8 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
   }
   function row(item: Item, index: number, group: Group, style?: CSSProperties) {
     const point = { group, index }
-    const name = <span className="namecell" title={item.name}><ItemIcon item={item} /><b>{item.name}</b></span>
+    const name = <span className="namecell" title={compact ? item.name + '\n' + kindLabels[item.kind] : item.name}>
+      <ItemIcon item={item} /><b>{item.name}</b></span>
     const favorite = <button type="button" tabIndex={-1} className={'star' + (item.favorite ? ' on' : '')}
       title="お気に入り" aria-label="お気に入り" aria-pressed={item.favorite}
       onDoubleClick={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onFavorite(item) }}>
@@ -285,7 +288,7 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
         <div role="gridcell" className="info"><b title={item.name}>{item.name}</b><small title={item.target}>{item.target}</small></div>
       </> : <>
         <div role="gridcell">{name}</div>
-        <span role="gridcell" className="kind" title={kindLabels[item.kind]}>{kindLabels[item.kind]}</span>
+        {!compact && <span role="gridcell" className="kind" title={kindLabels[item.kind]}>{kindLabels[item.kind]}</span>}
         <span role="gridcell" className="targetcell" title={item.target}>
           <span>{item.target}</span>{item.tags.length > 0 && <small className="row-tags" title={item.tags.join(', ')}>{item.tags.join(' · ')}</small>}
         </span>
@@ -310,7 +313,7 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
     return rows
   }
   const widths = { ...settings.columnWidths, ...draft }
-  const { minWidth, template } = gridColumns(widths)
+  const { minWidth, template } = gridColumns(widths, compact)
   const visibleRows = []
   if (!cards) {
     for (let i = first; i < Math.min(count, first + visible); i++) {
@@ -330,7 +333,7 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
       </>}
       {cardSection('results', resultStart, results, first)}
     </div> : <div className="tiles list" style={{ minWidth, '--columns': template } as CSSProperties}>
-      <Columns widths={widths} sort={settings.sort} descending={settings.descending} onSort={onSort} preview={setDraft}
+      <Columns widths={widths} compact={compact} sort={settings.sort} descending={settings.descending} onSort={onSort} preview={setDraft}
         persist={(key, width) => { void onResize(key, width).catch(onError).finally(() => setDraft(null)) }} />
       <div className="virtual-body" role="rowgroup" style={{ height: count * ROW }}>{visibleRows}</div>
     </div>}

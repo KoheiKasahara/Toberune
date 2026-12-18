@@ -66,6 +66,8 @@ export function createDesktopApi(): LauncherApi {
     },
     deleteFolder: (id) => command('delete_folder', { id }),
     launchItem: (id, confirmed = false, expected) => command('launch_item', { id, confirmed, expected: expected ?? null }),
+    openUrl: (url) => command('open_url', { url }),
+    webSearch: (text) => command('web_search', { text }),
     detectKind: (target) => command('detect_kind', { target }),
     itemIcon: (id) => command('item_icon', { id }),
     importPaths: async (paths, folderId) => command('import_paths', { paths: validateDropTargets(paths), folderId }),
@@ -93,6 +95,9 @@ export function createDesktopApi(): LauncherApi {
     startFloatDrag: () => command('start_float_drag'),
     setFloatExpanded: (expanded, detailed = false, pinCount) => command('set_float_expanded', { expanded, detailed, pinCount: pinCount ?? null }),
     minimizeMain: () => command('minimize_main'),
+    toggleMaximizeMain: () => command('toggle_maximize_main'),
+    isMainMaximized: () => command('is_main_maximized'),
+    onMainMaximized: (handler) => listen('main-maximized', handler),
     exitApp: () => command('exit_app'),
   }
 }

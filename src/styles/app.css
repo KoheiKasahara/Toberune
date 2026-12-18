@@ -72,7 +72,7 @@ button, input, select, textarea { font: inherit; }
 }
 .titlebar strong { font-size: 14px; letter-spacing: -.5px; }
 .manager .titlebar button { border: 0; padding: 5px 12px; }
-.layout { display: flex; flex: 1; min-height: 0; }
+.layout { position: relative; display: flex; flex: 1; min-height: 0; }
 .sidebar {
   width: 190px;
   flex: none;
@@ -82,6 +82,19 @@ button, input, select, textarea { font: inherit; }
   overflow: auto;
   scrollbar-width: thin;
 }
+/* Narrow windows: the tree slides over the list and the list keeps the full width. */
+.sidebar.drawer {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 210px;
+  box-shadow: 4px 0 18px #0003;
+}
+.sidebar[hidden] { display: none; }
+.drawer-backdrop { position: absolute; inset: 0; z-index: 2; background: #0002; }
+.manager .titlebar .drawer-toggle { padding: 3px 8px; }
 .workspace-name {
   margin-bottom: 7px;
   padding: 5px 8px;
@@ -278,7 +291,6 @@ button, input, select, textarea { font: inherit; }
 .manager-toast.error { border-inline-start: 4px solid #f18d8d; }
 .unavailable { padding: 24px; }
 @media (max-width: 700px) {
-  .sidebar { width: 115px; padding: 7px 5px; }
   .main { padding: 5px; }
   .tabs { display: none; }
   .toolbar, .heading { gap: 4px; }

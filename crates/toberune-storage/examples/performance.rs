@@ -1,7 +1,7 @@
 //! cargo run --release -p toberune-storage --example performance
 use rusqlite::Connection;
 use std::{env, error::Error, hint::black_box, process::Command, time::Instant};
-use toberune_storage::{ItemInput, ItemKind, ListQuery, Store};
+use toberune_storage::{ItemInput, ItemKind, ListQuery, SortKey, Store};
 
 const SIZES: [usize; 5] = [0, 100, 1_000, 10_000, 100_000];
 const SAMPLES: usize = 21;
@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .split_once(':').map(|(_, name)| name.trim().to_owned())
     }).unwrap_or_else(|| "unknown".to_string());
     println!(
-        "# Toberune {} | {}-{} | {} | {} | SQLite {} | {} | three warmups, {SAMPLES} samples, 100-row pages",
+        "# Toberune {} | {}-{} | {} | {} | SQLite {} | {} | three warmups, {SAMPLES} samples, 100-row pages (relevance: 7 rows)",
         env!("CARGO_PKG_VERSION"), env::consts::OS, env::consts::ARCH, cpu,
         String::from_utf8_lossy(&rustc.stdout).trim(), rusqlite::version(),
         if cfg!(debug_assertions) { "debug" } else { "release" },
@@ -87,6 +87,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             ("two_char_japanese", "仕様".to_string()),
         ] {
             let query = ListQuery { text: term, ..Default::default() };
+            measure(&db, count, label, query, db_bytes)?;
+        }
+        // Quick search ranks every match and shows seven candidates per page.
+        for (label, term) in [
+            ("relevance_selective", format!("索引{:06}", count / 2)),
+            ("relevance_common", "業務資料".to_string()),
+            ("relevance_two_char", "仕様".to_string()),
+            ("relevance_empty", String::new()),
+        ] {
+            let query = ListQuery { text: term, sort: SortKey::Relevance, limit: 7, ..Default::default() };
             measure(&db, count, label, query, db_bytes)?;
         }
     }

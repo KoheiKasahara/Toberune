@@ -145,7 +145,9 @@ export function ResidentRoot() {
           document.querySelector('dialog[open]')) return
       if (matchesAccelerator(event, activeSettings.hotkey)) {
         event.preventDefault()
-        void showResidentWindow('quick')
+        // As on Windows, pressing the hotkey again closes quick search.
+        if (currentRoute() === 'quick') void closeResidentWindow('quick')
+        else void showResidentWindow('quick')
       }
     }
     document.addEventListener('keydown', shortcut)
@@ -184,7 +186,7 @@ export function ResidentRoot() {
         </div>
       </div>}
       {route !== 'main' && route !== 'settings' && <div className="resident-host" data-window={route} data-runtime={api.mode}>
-        {route === 'quick' && <QuickSearch key={showEpoch} revision={revision} />}
+        {route === 'quick' && <QuickSearch key={showEpoch} revision={revision} searchEngine={activeSettings.searchEngine} />}
         {route === 'float' && (settings || settingsError) && <FloatWindow key={`${activeSettings.floatMode}-${showEpoch}`}
           mode={activeSettings.floatMode} revision={revision} notices={notices} />}
         {(route === 'tray' || route === 'exit') && <BrowserTray exited={route === 'exit'} settings={activeSettings} />}
