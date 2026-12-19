@@ -5,7 +5,7 @@ import type { Folder, Item, ItemKind, ListQuery, Settings, SortKey } from './api
 import { setMainIdle } from './api/desktop'
 import { showResidentWindow } from './resident/navigation'
 import { describeError, LaunchConfirmation, useLaunchItem } from './resident/launch'
-import { Sidebar, sections } from './components/Sidebar'
+import { Sidebar, scopeNames } from './components/Sidebar'
 import type { Location } from './components/Sidebar'
 import { useManagerDrag } from './components/drag'
 import { ItemCollection } from './components/ItemCollection'
@@ -53,7 +53,11 @@ function useMainMaximized() {
   }, [])
   return maximized
 }
-const sorts: Record<SortKey, string> = { manual: '手動順', name: '名前順', kind: '種別順', target: 'リンク先順', tags: 'タグ順' }
+const sorts: Record<SortKey, string> = {
+  manual: '手動順', name: '名前順', kind: '種別順', target: 'リンク先順', tags: 'タグ順', recent: '最近使用順', frequent: '使用頻度順',
+}
+// Launch history orders are always newest or most used first.
+const oneWay = new Set<SortKey>(['manual', 'recent', 'frequent'])
 
 interface ManagerProps {
   settings: Settings
@@ -123,7 +127,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     latestQuery.current = query
   }, [selection, query])
   const currentFolder = location.scope === 'folder' ? location.folderId : null
-  const currentName = location.scope === 'folder' ? folders.find(f => f.id === location.folderId)?.name ?? 'フォルダ' : sections[location.scope]
+  const currentName = location.scope === 'folder' ? folders.find(f => f.id === location.folderId)?.name ?? 'フォルダ' : scopeNames[location.scope]
   const notify = useCallback((text: string, error = false) => {
     clearTimeout(timer.current)
     setNotice({ text, error })
@@ -421,7 +425,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
             }}>
             {Object.entries(sorts).flatMap(([value, label]) => [
               <option key={value} value={value}>{label}</option>,
-              ...(value === 'manual' ? [] : [<option key={value + '-desc'} value={value + '-desc'}>{label}（降順）</option>]),
+              ...(oneWay.has(value as SortKey) ? [] : [<option key={value + '-desc'} value={value + '-desc'}>{label}（降順）</option>]),
             ])}
           </select>
         </div>

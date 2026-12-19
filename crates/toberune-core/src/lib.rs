@@ -84,6 +84,10 @@ pub enum Scope {
     Folder,
     Favorites,
     Pinned,
+    /// Items with a retained launch, the most recently launched first.
+    Recent,
+    /// Items with a retained launch, the most often launched first.
+    Frequent,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -95,6 +99,10 @@ pub enum SortKey {
     Kind,
     Target,
     Tags,
+    /// Recently launched items first, then the manual order. Always newest first.
+    Recent,
+    /// Often launched items first, then the manual order. Always most first.
+    Frequent,
     /// Quick-search ranking by name and alias matches. Not a saved list order.
     Relevance,
 }
