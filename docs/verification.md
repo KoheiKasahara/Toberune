@@ -127,7 +127,7 @@ Windows実機で未確認の項目: フォーカス喪失とホットキーに�
 
 ブラウザモック（Windows 11、Playwright Chromium）では、単体テスト24件に合格し、基準画像と比較しない撮影モード（`TOBERUNE_CAPTURE_CANDIDATES=1`）でE2E 24件（追加5件を含む）に合格した。通常モードでこのPCで不一致となる基準画像6枚（編集・カード・高速検索・ダーク・一覧2サイズ）は、変更前の `origin/main` と変更後で差のピクセル数が同じで、撮影したPNGもバイト単位で一致した。承認HTMLとの完全表示行数は変更前後とも24行（1280×800）・29行（1600×900）。基準画像8枚は変更していない。
 
-このPCのRustはMSVCリンカーのないGNUツールチェーンのため、`toberune-storage` の復元テストと `src-tauri` のビルドは未実行で、CIで確認する。Windows実機で未確認の項目: WebView2でのクリップボードへの書き込みと Ctrl+V の貼り付け、`undo_delete` コマンド、Windowsのライト・ダーク切り替えへの追従。
+2026-12-19にこのPCのRustをMSVCツールチェーン（rustc 1.100.1、Visual Studio Build Tools 2026、Windows SDK 10.0.26100）に切り替えた。`cargo test --locked -p toberune-core -p toberune-storage` で単体3件・結合14件に合格し、復元テスト `removed_items_restore_with_their_ids_order_and_attributes` を含む。`tools\build.bat` で `src-tauri` のリリース版をビルドできた（起動は未確認）。Windows実機で未確認の項目: WebView2でのクリップボードへの書き込みと Ctrl+V の貼り付け、`undo_delete` コマンド、Windowsのライト・ダーク切り替えへの追従。
 
 ## Windows での受入確認
 
