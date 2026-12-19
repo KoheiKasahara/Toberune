@@ -5,6 +5,8 @@ use serde_json::from_str;
 use toberune_core::fold;
 
 pub(super) const COLUMNS: &str = "id, folder_id, name, target, kind, memo, tags, aliases, favorite, position, pinned, args";
+/// The final tie-breakers of the usage and relevance orders.
+const MANUAL: &str = "position ASC, id ASC";
 
 fn decode_error(column: usize, error: serde_json::Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
@@ -55,6 +57,9 @@ impl Store {
             }
             Scope::Favorites => predicates.push("favorite = 1"),
             Scope::Pinned => predicates.push("pinned = 1"),
+            // Each condition leads the index of the view's order.
+            Scope::Recent => predicates.push("last_launch IS NOT NULL"),
+            Scope::Frequent => predicates.push("launch_count > 0"),
         }
         if let Some(kind) = query.kind {
             predicates.push("kind = ?");
@@ -103,18 +108,28 @@ impl Store {
                     values.clear();
                 }
             }
-            let order = if query.sort == SortKey::Relevance {
-                relevance_order(&normalized, &mut values)
-            } else {
-                let sort_column = match query.sort {
-                    SortKey::Manual | SortKey::Relevance => "position",
-                    SortKey::Name => "name_key",
-                    SortKey::Kind => "kind",
-                    SortKey::Target => "target_key",
-                    SortKey::Tags => "tags_key",
-                };
-                let direction = if query.descending { "DESC" } else { "ASC" };
-                format!("{sort_column} {direction}, id {direction}")
+            // The recent and frequent views always use their own order.
+            let sort = match query.scope {
+                Scope::Recent => SortKey::Recent,
+                Scope::Frequent => SortKey::Frequent,
+                _ => query.sort,
+            };
+            let order = match sort {
+                SortKey::Relevance => relevance_order(&normalized, &mut values),
+                // Items never launched have no last launch and follow in manual order.
+                SortKey::Recent => format!("last_launch DESC, {MANUAL}"),
+                SortKey::Frequent => format!("launch_count DESC, last_launch DESC, {MANUAL}"),
+                column => {
+                    let sort_column = match column {
+                        SortKey::Name => "name_key",
+                        SortKey::Kind => "kind",
+                        SortKey::Target => "target_key",
+                        SortKey::Tags => "tags_key",
+                        _ => "position",
+                    };
+                    let direction = if query.descending { "DESC" } else { "ASC" };
+                    format!("{sort_column} {direction}, id {direction}")
+                }
             };
             let sql = format!("SELECT {COLUMNS} FROM {page_source}{filter} ORDER BY {order} LIMIT ? OFFSET ?");
             values.push(i64::from(query.limit).into());
@@ -130,11 +145,13 @@ impl Store {
 
 /// Name and alias matches come first: exact name, then a name or alias that
 /// starts with the phrase, then one that contains it, then one containing every
-/// term. Favorites and the manual order break ties.
+/// term. Favorites, the launch count, the latest launch and the manual order
+/// break ties.
 fn relevance_order(normalized: &str, values: &mut Vec<Value>) -> String {
+    let ties = format!("favorite DESC, launch_count DESC, last_launch DESC, {MANUAL}");
     let terms: Vec<&str> = normalized.split_whitespace().collect();
     if terms.is_empty() {
-        return "favorite DESC, position ASC, id ASC".into();
+        return ties;
     }
     let phrase = terms.join(" ");
     // Six placeholders below take the whole phrase, then one per term.
@@ -145,6 +162,6 @@ fn relevance_order(normalized: &str, values: &mut Vec<Value>) -> String {
         "CASE WHEN name_key = ? THEN 0 \
          WHEN substr(name_key, 1, length(?)) = ? OR instr(char(31) || aliases_key, char(31) || ?) > 0 THEN 1 \
          WHEN instr(name_key, ?) > 0 OR instr(aliases_key, ?) > 0 THEN 2 \
-         WHEN {every_term} THEN 3 ELSE 4 END, favorite DESC, position ASC, id ASC"
+         WHEN {every_term} THEN 3 ELSE 4 END, {ties}"
     )
 }

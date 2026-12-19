@@ -16,10 +16,12 @@ function validHotkey(value: string): boolean {
 export function applySettings(current: Settings, patch: Partial<Settings>): Settings {
   const settings = { ...current, ...patch, columnWidths: { ...current.columnWidths, ...patch.columnWidths } }
   if (!['light', 'dark'].includes(settings.theme) || !['list', 'cards'].includes(settings.view) ||
-      !['manual', 'name', 'kind', 'target', 'tags'].includes(settings.sort) ||
+      !['manual', 'name', 'kind', 'target', 'tags', 'recent', 'frequent'].includes(settings.sort) ||
       !['tray', 'float', 'exit'].includes(settings.closeAction) || !['main', 'tray', 'float'].includes(settings.startupMode) ||
       !['dock', 'button', 'edge'].includes(settings.floatMode) || typeof settings.alwaysOnTop !== 'boolean' ||
       typeof settings.autostart !== 'boolean' || typeof settings.descending !== 'boolean' ||
+      typeof settings.recordHistory !== 'boolean' || !Number.isInteger(settings.historyLimit) ||
+      settings.historyLimit < 10 || settings.historyLimit > 10000 ||
       !Object.prototype.hasOwnProperty.call(searchEngineLabels, settings.searchEngine)) {
     throw new Error('設定値が無効です。')
   }

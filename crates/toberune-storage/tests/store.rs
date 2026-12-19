@@ -48,7 +48,7 @@ fn migrates_on_first_open_and_data_survives_reopen() {
     assert_eq!(store.list(&find("example")).unwrap().total, 0);
     drop(store);
     let conn = Connection::open(path).unwrap();
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 5);
     assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
 }
 
@@ -396,5 +396,118 @@ fn version_three_databases_refold_kana_and_fill_alias_keys() {
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     ).unwrap();
     assert_eq!(keys, ("ギジロク".into(), "トベルネ".into(), 1));
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 4);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 5);
+}
+
+fn names(db: &Store, query: ListQuery) -> Vec<String> {
+    db.list(&query).unwrap().items.into_iter().map(|item| item.input.name).collect()
+}
+
+#[test]
+fn launch_history_orders_recent_and_frequent_views_and_follows_deletes() {
+    let mut db = Store::in_memory().unwrap();
+    let rows = db.create_items(&[draft("A", None), draft("B", None), draft("C", None), draft("D", None)]).unwrap();
+    let id = |name: &str| rows.iter().find(|item| item.input.name == name).unwrap().id.clone();
+    for (name, at) in [("A", 1_000), ("B", 2_000), ("A", 3_000), ("C", 4_000)] {
+        db.record_launch(&id(name), at, 100).unwrap();
+    }
+    assert!(matches!(db.record_launch("missing", 5_000, 100), Err(StoreError::ItemNotFound)));
+    assert_eq!(db.history_len().unwrap(), 4);
+
+    let recent = ListQuery { scope: Scope::Recent, ..Default::default() };
+    let frequent = ListQuery { scope: Scope::Frequent, ..Default::default() };
+    assert_eq!(names(&db, recent.clone()), ["C", "A", "B"]);
+    assert_eq!(db.list(&recent).unwrap().total, 3);
+    // Two launches of A rank first; C and B tie on count and the later launch wins.
+    assert_eq!(names(&db, frequent.clone()), ["A", "C", "B"]);
+    // The views keep their own order whatever list order is saved.
+    let by_name = ListQuery { sort: SortKey::Name, descending: true, ..recent.clone() };
+    assert_eq!(names(&db, by_name), ["C", "A", "B"]);
+    assert_eq!(names(&db, ListQuery { limit: 1, offset: 1, ..recent.clone() }), ["A"]);
+    assert_eq!(names(&db, ListQuery { text: "b".into(), ..frequent.clone() }), ["B"]);
+
+    // As a list order, items never launched follow in manual order.
+    let sorted = |sort| ListQuery { sort, ..Default::default() };
+    assert_eq!(names(&db, sorted(SortKey::Recent)), ["C", "A", "B", "D"]);
+    assert_eq!(names(&db, sorted(SortKey::Frequent)), ["A", "C", "B", "D"]);
+    assert_eq!(names(&db, ListQuery { descending: true, ..sorted(SortKey::Recent) }), ["C", "A", "B", "D"]);
+    // Quick search: favorites first, then the launch count and the latest launch.
+    let mut favorite = db.get_item(&id("D")).unwrap().input;
+    favorite.favorite = true;
+    db.update_item(&id("D"), &favorite).unwrap();
+    assert_eq!(names(&db, sorted(SortKey::Relevance)), ["D", "A", "C", "B"]);
+
+    // Editing keeps the history. Deleting an item removes its entries.
+    let mut renamed = db.get_item(&id("C")).unwrap().input;
+    renamed.name = "C2".into();
+    db.update_item(&id("C"), &renamed).unwrap();
+    assert_eq!(names(&db, recent.clone()), ["C2", "A", "B"]);
+    db.delete_items(&[id("A")]).unwrap();
+    assert_eq!(db.history_len().unwrap(), 2);
+    assert_eq!(names(&db, frequent), ["C2", "B"]);
+    let copy = db.duplicate_items(&[id("B")]).unwrap().remove(0);
+    assert!(!names(&db, recent).contains(&copy.input.name));
+}
+
+#[test]
+fn launch_history_keeps_the_newest_entries_within_the_limit_and_clears() {
+    let mut db = Store::in_memory().unwrap();
+    let rows = db.create_items(&[draft("A", None), draft("B", None), draft("C", None)]).unwrap();
+    for (index, item) in [&rows[0], &rows[0], &rows[0], &rows[1], &rows[2]].into_iter().enumerate() {
+        db.record_launch(&item.id, index as i64, 3).unwrap();
+    }
+    // Two of A's three launches were the oldest entries.
+    assert_eq!(db.history_len().unwrap(), 3);
+    let frequent = ListQuery { scope: Scope::Frequent, ..Default::default() };
+    assert_eq!(names(&db, frequent.clone()), ["C", "B", "A"]);
+    assert_eq!(db.trim_history(1).unwrap(), 2);
+    assert_eq!(db.trim_history(1).unwrap(), 0);
+    assert_eq!(names(&db, frequent.clone()), ["C"]);
+    db.clear_history().unwrap();
+    assert_eq!(db.history_len().unwrap(), 0);
+    assert_eq!(db.list(&frequent).unwrap().total, 0);
+    let recent_order = ListQuery { sort: SortKey::Recent, ..Default::default() };
+    assert_eq!(names(&db, recent_order), ["A", "B", "C"]);
+    // Recording starts again after a clear.
+    db.record_launch(&rows[1].id, 10, 3).unwrap();
+    assert_eq!(names(&db, ListQuery { scope: Scope::Recent, ..Default::default() }), ["B"]);
+}
+
+#[test]
+fn version_four_databases_gain_an_empty_history_that_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v4.sqlite");
+    let conn = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../src/schema.sql"), include_str!("../src/dock-pins.sql"),
+        include_str!("../src/args-settings.sql"), include_str!("../src/aliases-key.sql"),
+    ] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO items (id, folder_id, name, target, kind, memo, tags, aliases, favorite,
+          position, name_key, target_key, tags_key, search_text, aliases_key)
+         VALUES ('kept', NULL, '保存済み', 'one.txt', 'file', '', '[]', '[]', 0,
+                 0, '保存済み', 'one.txt', '', '保存済み', '');",
+    ).unwrap();
+    drop(conn);
+    let recent = ListQuery { scope: Scope::Recent, ..Default::default() };
+    {
+        let mut db = Store::open(&path).unwrap();
+        assert_eq!(db.get_item("kept").unwrap().input.name, "保存済み");
+        assert_eq!(db.list(&recent).unwrap().total, 0);
+        assert_eq!(db.history_len().unwrap(), 0);
+        db.record_launch("kept", 1_700_000_000_000, 1000).unwrap();
+    }
+    let db = Store::open(&path).unwrap();
+    assert_eq!(db.list(&recent).unwrap().items[0].id, "kept");
+    drop(db);
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 5);
+    assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+    let stored: (i64, i64, i64) = conn.query_row(
+        "SELECT launched_at, launch_count, last_launch FROM launch_history JOIN items USING (item_rowid)",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).unwrap();
+    assert_eq!(stored, (1_700_000_000_000, 1, 1));
 }

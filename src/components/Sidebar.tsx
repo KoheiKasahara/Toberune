@@ -10,6 +10,9 @@ export interface Location {
 }
 
 export const sections = { all: 'すべて', favorites: 'お気に入り', pinned: 'ピン留め' } as const
+/** Views built from the launch history. */
+export const historySections = { recent: '最近使った', frequent: 'よく使う' } as const
+export const scopeNames = { ...sections, ...historySections }
 const symbols = { all: '▦', favorites: '★', pinned: '⌖' }
 
 export function Sidebar({ ref, drawer = false, hidden = false, onEscape, folders, location, navigate, create, menu, showWindow }: {
