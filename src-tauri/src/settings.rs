@@ -22,6 +22,10 @@ pub struct Settings {
     pub float_mode: String,
     pub always_on_top: bool,
     pub search_engine: String,
+    /// Successful launches are added to the history only while this is on.
+    pub record_history: bool,
+    /// The number of launches the history retains.
+    pub history_limit: u32,
 }
 
 impl Default for Settings {
@@ -31,6 +35,7 @@ impl Default for Settings {
             descending: false, column_widths: BTreeMap::new(), hotkey: "Ctrl+Alt+Space".into(),
             close_action: "tray".into(), autostart: false, startup_mode: "main".into(),
             float_mode: "dock".into(), always_on_top: true, search_engine: "google".into(),
+            record_history: true, history_limit: 1000,
         }
     }
 }
@@ -59,6 +64,9 @@ impl Settings {
             || !matches!(self.search_engine.as_str(), "google" | "bing" | "duckduckgo" | "none")
             || self.sort == SortKey::Relevance {
             return Err("表示設定の値が正しくありません。".into());
+        }
+        if !(10..=10_000).contains(&self.history_limit) {
+            return Err("起動履歴の保持件数は 10～10000 で指定してください。".into());
         }
         if self.column_widths.iter().any(|(key, width)|
             !matches!(key.as_str(), "name" | "kind" | "target" | "tags") || !(40..=4096).contains(width)) {
@@ -141,6 +149,7 @@ fn apply(app: &AppHandle, patch: Map<String, Value>, explicit_save: bool) -> Nat
     if switch_key { register(app, next_key)?; }
     let mut auto_changed = false;
     let mut old_unregistered = false;
+    let mut history_trimmed = false;
     let _windows = locked(&state.window_gate)?;
     let install = (|| {
         if change_auto { set_autostart(app, next.autostart)?; auto_changed = true; }
@@ -157,7 +166,14 @@ fn apply(app: &AppHandle, patch: Map<String, Value>, explicit_save: bool) -> Nat
         }
         if old.float_mode != next.float_mode { windows::update_float_mode(app, &next)?; }
         let value = serde_json::to_value(&next).map_err(failure)?;
-        locked(&state.store)?.set_setting("settings", &value).map_err(failure)
+        let mut store = locked(&state.store)?;
+        store.set_setting("settings", &value).map_err(failure)?;
+        // A lower limit applies now. Should this fail, the next recorded
+        // launch trims the history to the saved limit.
+        if next.history_limit < old.history_limit {
+            history_trimmed = store.trim_history(next.history_limit).is_ok_and(|removed| removed > 0);
+        }
+        Ok(())
     })();
     if let Err(error) = install {
         if let Some(float) = app.get_webview_window("float") { let _ = float.set_always_on_top(old.always_on_top); }
@@ -180,6 +196,7 @@ fn apply(app: &AppHandle, patch: Map<String, Value>, explicit_save: bool) -> Nat
     }
     *locked(&state.prefs)? = next.clone();
     let _ = app.emit("settings-changed", ());
+    if history_trimmed { let _ = app.emit("data-changed", ()); }
     Ok(next)
 }
 
@@ -209,5 +226,23 @@ mod tests {
         settings.search_engine = "example".into();
         assert!(settings.validate().is_err());
         assert!(Settings::default().validate().is_ok());
+    }
+
+    #[test]
+    fn history_settings_default_on_and_bound_the_limit() {
+        // Settings saved before the history existed load with recording on.
+        let saved: Settings = serde_json::from_value(serde_json::json!({ "theme": "dark" })).unwrap();
+        assert!(saved.record_history);
+        assert_eq!(saved.history_limit, 1000);
+        for sort in [SortKey::Recent, SortKey::Frequent] {
+            assert!(Settings { sort, ..Settings::default() }.validate().is_ok());
+        }
+        for (limit, valid) in [(9, false), (10, true), (10_000, true), (10_001, false)] {
+            assert_eq!(Settings { history_limit: limit, ..Settings::default() }.validate().is_ok(), valid);
+        }
+        let patch = serde_json::json!({ "recordHistory": false, "historyLimit": 100 });
+        let next = Settings::default().with_patch(patch.as_object().unwrap().clone()).unwrap();
+        assert!(!next.record_history);
+        assert_eq!(next.history_limit, 100);
     }
 }

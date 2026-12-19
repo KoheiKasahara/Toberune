@@ -4,8 +4,10 @@ export const kindLabels = {
 } as const
 
 export type ItemKind = keyof typeof kindLabels
-export type Scope = 'all' | 'folder' | 'favorites' | 'pinned'
-export type SortKey = 'manual' | 'name' | 'kind' | 'target' | 'tags'
+/** Recent and frequent list only launched items, each in its own order. */
+export type Scope = 'all' | 'folder' | 'favorites' | 'pinned' | 'recent' | 'frequent'
+/** Recent and frequent put launched items first and are always newest or most first. */
+export type SortKey = 'manual' | 'name' | 'kind' | 'target' | 'tags' | 'recent' | 'frequent'
 /** Relevance ranks name and alias matches for quick search. It is never a saved list order. */
 export type ListSort = SortKey | 'relevance'
 export const searchEngineLabels = { google: 'Google', bing: 'Bing', duckduckgo: 'DuckDuckGo', none: '使わない' } as const
@@ -64,11 +66,16 @@ export interface Settings {
   floatMode: 'dock' | 'button' | 'edge'
   alwaysOnTop: boolean
   searchEngine: SearchEngine
+  /** Successful launches are added to the history only while this is on. */
+  recordHistory: boolean
+  /** The number of launches the history retains, 10 to 10,000. */
+  historyLimit: number
 }
 export const defaultSettings: Readonly<Settings> = {
   theme: 'light', view: 'list', sort: 'manual', descending: false, columnWidths: {},
   hotkey: 'Ctrl+Alt+Space', closeAction: 'tray', autostart: false,
   startupMode: 'main', floatMode: 'dock', alwaysOnTop: true, searchEngine: 'google',
+  recordHistory: true, historyLimit: 1000,
 }
 export interface LauncherApi {
   readonly mode: RuntimeMode
@@ -93,6 +100,10 @@ export interface LauncherApi {
   openUrl(url: string): Promise<LaunchResult>
   /** Searches the text with the configured search engine in the default browser. */
   webSearch(text: string): Promise<LaunchResult>
+  /** Removes every retained launch. */
+  clearHistory(): Promise<void>
+  /** The number of retained launches. */
+  historySize(): Promise<number>
   detectKind(target: string): Promise<ItemKind>
   itemIcon(id: string): Promise<string | null>
   importPaths(paths: string[], folderId: string | null): Promise<Item[]>
