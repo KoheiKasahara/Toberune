@@ -10,7 +10,7 @@ fn decode_error(column: usize, error: serde_json::Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
 }
 
-fn read_item(row: &Row<'_>) -> rusqlite::Result<Item> {
+pub(super) fn read_item(row: &Row<'_>) -> rusqlite::Result<Item> {
     let kind = serde_json::Value::String(row.get(4)?);
     Ok(Item {
         id: row.get(0)?,

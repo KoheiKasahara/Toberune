@@ -1,13 +1,18 @@
 //! Local, versioned launcher storage. All writes are atomic, including batches.
 
+mod backup;
 mod folders;
 mod items;
 mod query;
+mod transfer;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 use thiserror::Error;
+pub use backup::{list_backups, BACKUP_GENERATIONS, RESTORE_GENERATIONS};
+pub use toberune_core::transfer::{BackupEntry, BackupKind, DuplicatePolicy, ExportFile, ImportPlan, ImportReport};
 pub use toberune_core::{Folder, Item, ItemInput, ItemKind, ItemPage, ListQuery, Scope, SortKey};
+pub use transfer::{parse_export, read_import_file, utc_text, write_export};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -25,6 +30,8 @@ pub enum StoreError {
     Sql(#[from] rusqlite::Error),
     #[error("属性の変換に失敗しました: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("ファイルを読み書きできません: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -63,26 +70,35 @@ impl Store {
     fn initialize(mut conn: Connection) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-        if !(0..=4).contains(&version) {
-            return Err(StoreError::Version(version));
-        }
-        if version == 0 {
-            tx.execute_batch(include_str!("schema.sql"))?;
-        }
-        if version < 2 {
-            tx.execute_batch(include_str!("dock-pins.sql"))?;
-        }
-        if version < 3 {
-            tx.execute_batch(include_str!("args-settings.sql"))?;
-        }
-        if version < 4 {
-            tx.execute_batch(include_str!("aliases-key.sql"))?;
-            items::refresh_search_keys(&tx)?;
-        }
-        tx.commit()?;
+        migrate(&mut conn)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Ok(Self { conn })
     }
+}
+
+pub(crate) const SCHEMA_VERSION: i64 = 4;
+
+/// Bring a database to the current schema in one transaction. Also used for a
+/// backup that is about to be restored, before it replaces the live data.
+pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+    if !(0..=SCHEMA_VERSION).contains(&version) {
+        return Err(StoreError::Version(version));
+    }
+    if version == 0 {
+        tx.execute_batch(include_str!("schema.sql"))?;
+    }
+    if version < 2 {
+        tx.execute_batch(include_str!("dock-pins.sql"))?;
+    }
+    if version < 3 {
+        tx.execute_batch(include_str!("args-settings.sql"))?;
+    }
+    if version < 4 {
+        tx.execute_batch(include_str!("aliases-key.sql"))?;
+        items::refresh_search_keys(&tx)?;
+    }
+    tx.commit()?;
+    Ok(())
 }

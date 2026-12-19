@@ -65,6 +65,25 @@ export interface Settings {
   alwaysOnTop: boolean
   searchEngine: SearchEngine
 }
+/** What an import does with a link whose target is already registered or repeated in the file. */
+export type DuplicatePolicy = 'skip' | 'add'
+export interface ImportResult {
+  folders: number
+  added: number
+  duplicates: number
+  /** Entries left out while reading, such as javascript: links. */
+  skipped: number
+  file: string
+}
+export interface ExportResult { folders: number; items: number; file: string }
+export type BackupKind = 'backup' | 'beforeRestore'
+export interface BackupEntry {
+  name: string
+  kind: BackupKind
+  /** UTC milliseconds since the Unix epoch. */
+  createdAt: number
+  size: number
+}
 export const defaultSettings: Readonly<Settings> = {
   theme: 'light', view: 'list', sort: 'manual', descending: false, columnWidths: {},
   hotkey: 'Ctrl+Alt+Space', closeAction: 'tray', autostart: false,
@@ -97,6 +116,16 @@ export interface LauncherApi {
   itemIcon(id: string): Promise<string | null>
   importPaths(paths: string[], folderId: string | null): Promise<Item[]>
   onDropPaths(handler: (paths: string[], position: DropPosition) => void): Promise<Unsubscribe>
+  /** Asks the user for a Netscape bookmark file. Null when the choice is cancelled. */
+  importBookmarks(duplicates: DuplicatePolicy, folderName: string): Promise<ImportResult | null>
+  /** Asks the user for a Toberune export file. Null when the choice is cancelled. */
+  importData(duplicates: DuplicatePolicy): Promise<ImportResult | null>
+  /** Every item, or the listed items and the folders above them. Null when cancelled. */
+  exportData(ids: string[] | null, fileName: string): Promise<ExportResult | null>
+  listBackups(): Promise<BackupEntry[]>
+  createBackup(): Promise<BackupEntry>
+  /** Returns the generation that saved the replaced data. */
+  restoreBackup(name: string): Promise<BackupEntry>
   getSettings(): Promise<Settings>
   updateSettings(patch: Partial<Settings>): Promise<Settings>
   getStartupNotice(): Promise<string | null>

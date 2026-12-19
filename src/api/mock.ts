@@ -4,9 +4,10 @@ import { simulateLaunch } from './mock-launch'
 import { persistentValue } from './mock-persistence'
 import type { MockStorage } from './mock-persistence'
 import { applySettings, initialSettings } from './mock-settings'
+import { applyPlan, backupName, downloadText, exportCollection, pickTextFile, planFromBookmarks, planFromExport } from './mock-transfer'
 import { dismissMockWindow, mockShownEvent, navigateMockWindow } from './mock-windows'
 import { kindLabels } from './types'
-import type { Folder, Item, ItemInput, LauncherApi, Settings, WindowKind } from './types'
+import type { BackupEntry, BackupKind, Folder, Item, ItemInput, LauncherApi, Settings, WindowKind } from './types'
 
 interface Collection {
   version: 1
@@ -35,6 +36,25 @@ function decodeCollection(value: unknown): Collection {
   if (!record(value) || value.version !== 1 || !Array.isArray(value.items) || !Array.isArray(value.folders) ||
       !value.items.every(isItem) || !value.folders.every(isFolder)) throw new Error('無効なデータ形式です。')
   return { version: 1, folders: value.folders, items: value.items }
+}
+interface MockBackup extends BackupEntry { data: Omit<Collection, 'version'> }
+interface Backups { version: 1; entries: MockBackup[] }
+// The browser keeps the same number of generations as the Windows app.
+const generations: Record<BackupKind, number> = { backup: 10, beforeRestore: 3 }
+function decodeBackups(value: unknown): Backups {
+  if (!record(value) || value.version !== 1 || !Array.isArray(value.entries)) throw new Error('無効なバックアップ形式です。')
+  return {
+    version: 1,
+    entries: value.entries.map((entry: unknown) => {
+      if (!record(entry) || typeof entry.name !== 'string' || (entry.kind !== 'backup' && entry.kind !== 'beforeRestore') ||
+          !Number.isSafeInteger(entry.createdAt) || !Number.isSafeInteger(entry.size)) throw new Error('無効なバックアップ形式です。')
+      const { folders, items } = decodeCollection({ version: 1, ...(record(entry.data) ? entry.data : {}) })
+      return { name: entry.name, kind: entry.kind, createdAt: entry.createdAt as number, size: entry.size as number, data: { folders, items } }
+    }),
+  }
+}
+function shownBackup({ name, kind, createdAt, size }: MockBackup): BackupEntry {
+  return { name, kind, createdAt, size }
 }
 function byId<T extends { id: string }>(list: T[], id: string): T {
   const value = list.find((entry) => entry.id === id)
@@ -96,6 +116,24 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
   const preferences = persistentValue<Settings>('toberune.mock.settings.v1', storage, initialSettings, (value) => {
     if (!record(value)) throw new Error('設定の形式が無効です。')
     return applySettings(initialSettings(), value)
+  })
+  const backups = persistentValue<Backups>('toberune.mock.backups.v1', storage, () => ({ version: 1, entries: [] }), decodeBackups)
+  // Entries stay in creation order; the oldest of a kind beyond its limit is removed.
+  const saveBackup = (kind: BackupKind) => backups.change((state) => {
+    const { folders, items } = collection.read()
+    const now = Date.now()
+    const data = structuredClone({ folders, items })
+    const entry = {
+      name: backupName(kind, now, new Set(state.entries.map((existing) => existing.name))),
+      kind, createdAt: Math.floor(now / 1000) * 1000, size: JSON.stringify(data).length, data,
+    }
+    state.entries.push(entry)
+    const excess = state.entries.filter((existing) => existing.kind === kind).length - generations[kind]
+    if (excess > 0) {
+      const removed = new Set(state.entries.filter((existing) => existing.kind === kind).slice(0, excess))
+      state.entries = state.entries.filter((existing) => !removed.has(existing))
+    }
+    return shownBackup(entry)
   })
   let mainEditing = false
   const requestExit = () => {
@@ -183,6 +221,40 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       if (!text.trim()) throw new Error('検索する語を入力してください。')
       if (preferences.read().searchEngine === 'none') throw new Error('設定で Web 検索に使うサイトを選んでください。')
       return 'simulated'
+    },
+    importBookmarks: async (duplicates, folderName) => {
+      const file = await pickTextFile('.html,.htm,text/html')
+      if (!file) return null
+      const plan = planFromBookmarks(file.text)
+      const container = cleanName(folderName)
+      return { ...await collection.change((state) => applyPlan(state, plan, duplicates, container, newId)), file: file.name }
+    },
+    importData: async (duplicates) => {
+      const file = await pickTextFile('.json,application/json')
+      if (!file) return null
+      let value: unknown
+      try { value = JSON.parse(file.text.replace(/^\ufeff/u, '')) }
+      catch { throw new Error('JSON として読み取れないか、Toberune の書き出しファイルではありません。') }
+      const plan = planFromExport(value)
+      return { ...await collection.change((state) => applyPlan(state, plan, duplicates, null, newId)), file: file.name }
+    },
+    exportData: async (ids, fileName) => {
+      const data = exportCollection(collection.read(), ids)
+      data.exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/u, 'Z')
+      downloadText(fileName, JSON.stringify(data, null, 2) + '\n')
+      return { folders: data.folders.length, items: data.items.length, file: fileName }
+    },
+    listBackups: async () => backups.read().entries.map(shownBackup).reverse(),
+    createBackup: () => saveBackup('backup'),
+    restoreBackup: async (name) => {
+      const chosen = backups.read().entries.find((entry) => entry.name === name)
+      if (!chosen) throw new Error('バックアップが見つかりません。')
+      const safety = await saveBackup('beforeRestore')
+      await collection.change((state) => {
+        state.folders = structuredClone(chosen.data.folders)
+        state.items = structuredClone(chosen.data.items)
+      })
+      return safety
     },
     itemIcon: async () => null,
     onDropPaths: async () => noListener(),

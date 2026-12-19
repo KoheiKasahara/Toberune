@@ -19,11 +19,11 @@ const UPDATE: &str = "UPDATE items SET
     pinned = ?15, args = ?16, aliases_key = ?17
     WHERE id = ?1 RETURNING id, position";
 
-fn next_position(conn: &Connection) -> Result<i64> {
+pub(super) fn next_position(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM items", [], |r| r.get(0))?)
 }
 
-fn write_item(
+pub(super) fn write_item(
     conn: &Connection,
     id: Option<&str>,
     input: &ItemInput,
@@ -66,7 +66,7 @@ pub(crate) fn refresh_search_keys(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn check_ids(ids: &[String]) -> Result<()> {
+pub(super) fn check_ids(ids: &[String]) -> Result<()> {
     let unique: HashSet<_> = ids.iter().collect();
     if unique.len() != ids.len() {
         return Err(StoreError::Invalid("項目が重複しています。"));

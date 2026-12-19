@@ -81,6 +81,12 @@ export function createDesktopApi(): LauncherApi {
         })
       } catch (error) { throw asError(error) }
     },
+    importBookmarks: (duplicates, folderName) => command('import_bookmarks', { duplicates, folderName }),
+    importData: (duplicates) => command('import_data', { duplicates }),
+    exportData: (ids, fileName) => command('export_data', { ids, fileName }),
+    listBackups: () => command('list_backups'),
+    createBackup: () => command('create_backup'),
+    restoreBackup: (name) => command('restore_backup', { name }),
     getSettings: () => command('get_settings'),
     updateSettings: (patch) => command('update_settings', { patch }),
     getStartupNotice: () => command('get_startup_notice'),
