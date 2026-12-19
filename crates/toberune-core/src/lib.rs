@@ -1,7 +1,11 @@
 //! Platform-independent launcher entities and input rules.
 
+pub mod bookmarks;
 mod target;
+pub mod transfer;
+pub use bookmarks::parse_bookmarks;
 pub use target::classify_target;
+pub use transfer::{BackupEntry, BackupKind, DuplicatePolicy, ExportFile, ImportPlan, ImportReport};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
