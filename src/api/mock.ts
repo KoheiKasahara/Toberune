@@ -226,8 +226,8 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       return collection.change((state) => insert(state, inputs))
     },
     launchItem: async (id, confirmed = false, expected) => {
-      const result = simulateLaunch(byId(collection.read().items, id), confirmed, expected)
-      const { recordHistory, historyLimit } = preferences.read()
+      const { recordHistory, historyLimit, confirmLaunch } = preferences.read()
+      const result = simulateLaunch(byId(collection.read().items, id), confirmed, expected, confirmLaunch)
       // Like the desktop, only a launch that went ahead is recorded, and a
       // failed record does not fail the launch.
       if (result === 'simulated' && recordHistory) {

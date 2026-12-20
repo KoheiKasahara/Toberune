@@ -8,7 +8,7 @@ import { describeError } from './launch'
 import { showNotice } from './navigation'
 
 type Options = Pick<Settings, 'closeAction' | 'autostart' | 'startupMode' | 'floatMode' | 'alwaysOnTop' | 'theme' | 'hotkey' |
-  'searchEngine' | 'recordHistory' | 'historyLimit'>
+  'searchEngine' | 'recordHistory' | 'historyLimit' | 'confirmLaunch'>
 const historyLimits = [100, 500, 1000, 5000, 10000]
 
 interface Props {
@@ -138,6 +138,13 @@ export function SettingsWindow({ settings, onSaved, onClose }: Props) {
               <option value="light">ライト</option><option value="dark">ダーク</option>
             </select>
           </label>
+        </fieldset>
+        <fieldset disabled={busy}>
+          <legend>起動</legend>
+          <label className="resident-setting"><span>起動前に確認する</span>
+            <input type="checkbox" checked={form.confirmLaunch} onChange={e => edit('confirmLaunch', e.target.checked)} />
+          </label>
+          <p className="resident-note">アプリ、スクリプト、ショートカット、カスタム URI、ネットワーク上のファイルなどを起動する前に確認します。</p>
         </fieldset>
         <fieldset disabled={busy}>
           <legend>起動履歴</legend>

@@ -20,7 +20,7 @@ export function applySettings(current: Settings, patch: Partial<Settings>): Sett
       !['tray', 'float', 'exit'].includes(settings.closeAction) || !['main', 'tray', 'float'].includes(settings.startupMode) ||
       !['dock', 'button', 'edge'].includes(settings.floatMode) || typeof settings.alwaysOnTop !== 'boolean' ||
       typeof settings.autostart !== 'boolean' || typeof settings.descending !== 'boolean' ||
-      typeof settings.recordHistory !== 'boolean' || !Number.isInteger(settings.historyLimit) ||
+      typeof settings.recordHistory !== 'boolean' || typeof settings.confirmLaunch !== 'boolean' || !Number.isInteger(settings.historyLimit) ||
       settings.historyLimit < 10 || settings.historyLimit > 10000 ||
       !Object.prototype.hasOwnProperty.call(searchEngineLabels, settings.searchEngine)) {
     throw new Error('設定値が無効です。')
