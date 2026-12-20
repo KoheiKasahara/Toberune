@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { api, searchEngineLabels } from '../api'
 import type { SearchEngine, Settings } from '../api'
+import { DataSettings } from './DataSettings'
 import { acceleratorFromEvent } from './hotkey'
 import { describeError } from './launch'
 import { showNotice } from './navigation'
@@ -193,6 +194,7 @@ export function SettingsWindow({ settings, onSaved, onClose }: Props) {
             <span>高速検索を閉じる</span><kbd>Esc / ホットキー</kbd>
           </div>
         </fieldset>
+        <DataSettings disabled={busy} />
         {api.mode === 'mock' && <p className="resident-mock-note">ホットキーはこのページ内で有効です。Windows の常駐操作はブラウザ上で再現します。</p>}
         {error && <p role="alert" className="resident-error">{error}</p>}
         <div className="resident-actions">

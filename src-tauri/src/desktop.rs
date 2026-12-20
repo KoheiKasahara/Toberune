@@ -1,4 +1,4 @@
-use crate::{data, geometry, settings, tray, windows};
+use crate::{data, geometry, settings, transfer, tray, windows};
 use std::{collections::HashMap, sync::{atomic::{AtomicBool,Ordering},mpsc,Mutex,MutexGuard}};
 use tauri::{AppHandle,Manager,RunEvent,WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
@@ -68,6 +68,8 @@ pub fn run() -> tauri::Result<()> {
             }
         }))
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        // Used from Rust only (see transfer.rs). No window is granted dialog permissions.
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app,_,event| {
             if event.state==ShortcutState::Pressed { windows::dispatch(app,windows::toggle_quick); }
         }).build())
@@ -95,6 +97,8 @@ pub fn run() -> tauri::Result<()> {
             data::set_pinned,data::set_favorite,data::duplicate_items,data::delete_items,data::move_items,data::reorder_items,
             data::detect_kind,data::create_folder,data::rename_folder,data::move_folder,data::delete_folder,data::import_paths,data::launch_item,data::item_icon,
             data::open_url,data::web_search,data::clear_history,data::history_size,windows::toggle_maximize_main,windows::is_main_maximized,
+            transfer::import_bookmarks,transfer::import_data,transfer::export_data,
+            transfer::list_backups,transfer::create_backup,transfer::restore_backup,
             settings::get_settings,settings::update_settings,settings::get_startup_notice,windows::show_window,windows::hide_window,
             windows::set_main_idle,windows::set_float_expanded,windows::start_float_drag,windows::set_main_editing,windows::minimize_main,windows::exit_app,
         ])

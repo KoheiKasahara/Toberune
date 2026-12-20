@@ -17,6 +17,7 @@ import type { FolderTask } from './components/Editor'
 import { ContextMenu } from './components/ContextMenu'
 import type { MenuAction } from './components/ContextMenu'
 import { visibleItem, visibleSelection } from './components/selection'
+import { exportFileName, exportMessage } from './components/transfer'
 
 type Panel = { type: 'edit'; item?: Item } | { type: 'folder'; task: FolderTask } |
   { type: 'delete' | 'move'; ids: string[]; query: ListQuery }
@@ -354,6 +355,9 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
       ] : []),
       { label: '複製', run: () => act('duplicate', ids) },
       { label: 'フォルダへ移動', run: () => act('move', ids) },
+      { label: 'ファイルに書き出す', run: () => {
+        void api.exportData(ids, exportFileName()).then(result => { if (result) notify(exportMessage(result)) }).catch(onError)
+      } },
       { label: '削除', run: () => act('delete', ids) },
     ]
   }

@@ -94,6 +94,14 @@
 .resident-shortcuts kbd { justify-self: end; font: inherit; color: var(--muted); }
 .resident-mock-note, .resident-note { margin: 8px 0; font-size: 11px; }
 .resident-inline-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.resident-backups { margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.resident-backups li {
+  display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 0 2px 8px; border-bottom: 1px solid var(--line);
+}
+.resident-backups li > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resident-host .resident-backups button { padding: 1px 8px; }
+.resident-data-status { overflow-wrap: anywhere; margin: 6px 0; font-size: 12px; }
+.resident-data-note { margin: 6px 0; font-size: 11px; color: var(--muted); }
 .resident-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 0; }
 .resident-settings .resident-actions {
   position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line);
