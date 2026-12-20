@@ -55,6 +55,7 @@ export function createDesktopApi(): LauncherApi {
     setPinned: (id, pinned) => command('set_pinned', { id, pinned }),
     duplicateItems: (ids) => command('duplicate_items', { ids }),
     deleteItems: (ids) => command('delete_items', { ids }),
+    undoDelete: () => command('undo_delete'),
     moveItems: (ids, folderId, beforeId = null) => command('move_items', { ids, folderId, beforeId }),
     reorderItems: (ids, beforeId = null) => command('reorder_items', { ids, beforeId }),
     createFolder: (name, parentId = null) => command('create_folder', { name, parentId }),
