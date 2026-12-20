@@ -73,7 +73,7 @@ export interface Settings {
 }
 export const defaultSettings: Readonly<Settings> = {
   theme: 'light', view: 'list', sort: 'manual', descending: false, columnWidths: {},
-  hotkey: 'Ctrl+Alt+Space', closeAction: 'tray', autostart: false,
+  hotkey: 'Alt+K', closeAction: 'tray', autostart: false,
   startupMode: 'main', floatMode: 'dock', alwaysOnTop: true, searchEngine: 'google',
   recordHistory: true, historyLimit: 1000,
 }
