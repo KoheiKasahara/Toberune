@@ -1,6 +1,18 @@
 import { kindLabels } from './types'
 import type { Item, ItemInput, ItemKind, ItemPage, ListQuery, ListSort } from './types'
 
+/** One retained launch, oldest first. */
+export interface Launch { itemId: string; at: number }
+/** An item's retained launches: the count and the sequence number of the newest. */
+export interface Usage { count: number; last: number }
+export function usageFrom(history: readonly Launch[]): Map<string, Usage> {
+  const usage = new Map<string, Usage>()
+  history.forEach(({ itemId }, index) => {
+    usage.set(itemId, { count: (usage.get(itemId)?.count ?? 0) + 1, last: index })
+  })
+  return usage
+}
+
 export function classifyTarget(value: string, isDirectory = false): ItemKind {
   const target = value.trim().toLowerCase()
   if (/^https?:\/\//u.test(target)) return 'web'
@@ -127,7 +139,7 @@ export function cleanInput(input: ItemInput): Required<ItemInput> {
     pinned: input.pinned ?? false, args: [...args],
   }
 }
-function sortValue(item: Item, key: Exclude<ListSort, 'relevance'>): string | number {
+function sortValue(item: Item, key: Exclude<ListSort, 'relevance' | 'recent' | 'frequent'>): string | number {
   switch (key) {
     case 'manual': return item.position
     case 'tags': return fold(item.tags.join('\u001f'))
@@ -159,8 +171,19 @@ function relevance(item: Item, terms: string[]): number {
   if (terms.every((term) => (name + '\u001f' + aliases).includes(term))) return 3
   return 4
 }
-export function queryItems(items: Item[], query: ListQuery = {}): ItemPage {
-  const { offset = 0, limit = 100, sort = 'manual' } = query
+// The SQLite usage orders: launched items first, then the manual order.
+function usageOrder(usage: Map<string, Usage>, byCount: boolean) {
+  return (a: Item, b: Item) => {
+    const left = usage.get(a.id)
+    const right = usage.get(b.id)
+    return (byCount ? (right?.count ?? 0) - (left?.count ?? 0) : 0) || (right?.last ?? -1) - (left?.last ?? -1) ||
+      a.position - b.position || compareText(a.id, b.id)
+  }
+}
+export function queryItems(items: Item[], query: ListQuery = {}, usage: Map<string, Usage> = new Map()): ItemPage {
+  const { offset = 0, limit = 100 } = query
+  // The recent and frequent views always use their own order.
+  const sort = query.scope === 'recent' || query.scope === 'frequent' ? query.scope : query.sort ?? 'manual'
   if (![offset, limit].every((n) => Number.isInteger(n) && n >= 0 && n <= 0xffff_ffff)) {
     throw new Error('表示範囲が無効です。')
   }
@@ -169,16 +192,22 @@ export function queryItems(items: Item[], query: ListQuery = {}): ItemPage {
     if (query.scope === 'folder' && item.folderId !== (query.folderId ?? null)) return false
     if (query.scope === 'favorites' && !item.favorite) return false
     if (query.scope === 'pinned' && !item.pinned) return false
+    if ((query.scope === 'recent' || query.scope === 'frequent') && !usage.has(item.id)) return false
     if (query.kind && item.kind !== query.kind) return false
     if (!terms.length) return true
     const searchable = fold([item.name, item.target, item.memo, ...item.tags, ...item.aliases].join('\u001f'))
     return terms.every((term) => searchable.includes(term))
   })
   if (sort === 'relevance') {
+    // Favorites, the launch count, the latest launch and the manual order break ties.
+    const ties = usageOrder(usage, true)
     const ranked = matches.map((item) => ({ item, rank: relevance(item, terms) }))
-    ranked.sort((a, b) => a.rank - b.rank || Number(b.item.favorite) - Number(a.item.favorite) ||
-      a.item.position - b.item.position || compareText(a.item.id, b.item.id))
+    ranked.sort((a, b) => a.rank - b.rank || Number(b.item.favorite) - Number(a.item.favorite) || ties(a.item, b.item))
     return { items: ranked.slice(offset, offset + limit).map(({ item }) => item), total: matches.length }
+  }
+  if (sort === 'recent' || sort === 'frequent') {
+    const ordered = [...matches].sort(usageOrder(usage, sort === 'frequent'))
+    return { items: ordered.slice(offset, offset + limit), total: matches.length }
   }
   const direction = query.descending ? -1 : 1
   const ranked = matches.map((item) => ({ item, key: sortValue(item, sort) }))

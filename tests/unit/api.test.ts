@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDesktopApi } from '../../src/api/desktop'
 import { createMockApi } from '../../src/api/mock'
 import { mockWindowRoute } from '../../src/api/mock-windows'
-import { classifyTarget, fold, inputFromTarget, queryItems, supportsLaunchArgs, targetsFromText, validateDropTargets, webUrlFromInput } from '../../src/api/model'
-import type { Item, ItemInput } from '../../src/api/types'
+import { classifyTarget, fold, inputFromTarget, queryItems, supportsLaunchArgs, targetsFromText, usageFrom, validateDropTargets, webUrlFromInput } from '../../src/api/model'
+import type { Item, ItemInput, ListQuery } from '../../src/api/types'
 
 function memoryStorage() {
   const values = new Map<string, string>()
@@ -377,5 +377,102 @@ describe('高速検索の順位と入力', () => {
     await api.updateSettings({ searchEngine: 'none' })
     await expect(api.webSearch('議事録')).rejects.toThrow()
     await expect(api.updateSettings({ sort: 'relevance' as never })).rejects.toThrow()
+  })
+})
+
+describe('起動履歴', () => {
+  type Api = ReturnType<typeof createMockApi>
+  const names = async (api: Api, query: ListQuery) => (await api.list(query)).items.map((row) => row.name)
+  async function launch(api: Api, row: Item) {
+    const result = await api.launchItem(row.id)
+    return result === 'confirmationRequired' ? api.launchItem(row.id, true, row) : result
+  }
+
+  it('起動できた時だけ記録し、最近使った順・よく使う順に並べる', async () => {
+    const api = createMockApi(memoryStorage())
+    const web = await api.createItem({ name: '社内ポータル', target: 'https://portal.example.test', kind: 'web' })
+    const app = await api.createItem({ name: 'エディタ', target: 'C:\\Tools\\app.exe', kind: 'app' })
+    const blocked = await api.createItem({ name: '無効な URI', kind: 'uri', target: 'about:blank' })
+    expect(await api.launchItem(web.id)).toBe('simulated')
+    // Waiting for confirmation, a refused confirmation and a failure are not launches.
+    expect(await api.launchItem(app.id)).toBe('confirmationRequired')
+    await expect(api.launchItem(app.id, true)).rejects.toThrow()
+    await expect(api.launchItem(blocked.id)).rejects.toThrow()
+    expect(await api.historySize()).toBe(1)
+    expect(await api.launchItem(app.id, true, app)).toBe('simulated')
+    expect(await api.launchItem('fixture-item-1')).toBe('simulated')
+    expect(await api.launchItem(web.id)).toBe('simulated')
+    expect(await api.historySize()).toBe(4)
+
+    expect(await names(api, { scope: 'recent' })).toEqual(['社内ポータル', 'GitHub', 'エディタ'])
+    expect(await names(api, { scope: 'frequent' })).toEqual(['社内ポータル', 'GitHub', 'エディタ'])
+    // The views keep their order whatever list order is saved.
+    expect(await names(api, { scope: 'recent', sort: 'name', descending: true })).toEqual(['社内ポータル', 'GitHub', 'エディタ'])
+    expect(await names(api, { scope: 'frequent', text: 'えでぃた' })).toEqual(['エディタ'])
+    // As list orders, items never launched follow in manual order.
+    const all = await api.list({ sort: 'recent' })
+    expect(all.total).toBe(61)
+    expect(all.items.slice(0, 4).map((row) => row.name)).toEqual(['社内ポータル', 'GitHub', 'エディタ', 'ChatGPT'])
+    expect(await names(api, { sort: 'frequent', limit: 3 })).toEqual(['社内ポータル', 'GitHub', 'エディタ'])
+    // Quick search: favorites first, then the launch count and the latest launch.
+    expect(await names(api, { sort: 'relevance', limit: 3 })).toEqual(['GitHub', 'ChatGPT', 'VS Code'])
+    expect(await names(api, { sort: 'relevance', text: 'ポータル エディタ 無効' })).toEqual([])
+  })
+
+  it('削除・記録停止・保持件数・消去を反映し、履歴のない保存データも読み込む', async () => {
+    const storage = memoryStorage()
+    const api = createMockApi(storage)
+    // GitHub, ChatGPT and VS Code. The application asks for confirmation first.
+    const [first, second, third] = (await api.list({ limit: 3 })).items
+    for (const row of [first, second, second, third]) expect(await launch(api, row)).toBe('simulated')
+    expect(await names(createMockApi(storage), { scope: 'frequent' })).toEqual([second.name, third.name, first.name])
+    await api.deleteItems([second.id])
+    expect(await api.historySize()).toBe(2)
+    expect(await names(api, { scope: 'recent' })).toEqual([third.name, first.name])
+
+    await api.updateSettings({ recordHistory: false })
+    expect(await launch(api, first)).toBe('simulated')
+    expect(await api.historySize()).toBe(2)
+    await expect(api.updateSettings({ historyLimit: 5 })).rejects.toThrow()
+    await expect(api.updateSettings({ historyLimit: 100.5 })).rejects.toThrow()
+
+    await api.updateSettings({ recordHistory: true, historyLimit: 10 })
+    for (let i = 0; i < 12; i++) await launch(api, third)
+    expect(await api.historySize()).toBe(10)
+    expect(await names(api, { scope: 'recent' })).toEqual([third.name])
+
+    const listener = vi.fn()
+    const unsubscribe = await api.onChange(listener)
+    await api.clearHistory()
+    unsubscribe()
+    expect(listener).toHaveBeenCalled()
+    expect(await api.historySize()).toBe(0)
+    expect((await api.list({ scope: 'frequent' })).total).toBe(0)
+
+    const saved = JSON.parse(storage.getItem('toberune.mock.v1')!)
+    delete saved.history
+    storage.setItem('toberune.mock.v1', JSON.stringify(saved))
+    expect(await createMockApi(storage).historySize()).toBe(0)
+    storage.setItem('toberune.mock.v1', JSON.stringify({ ...saved, history: [{ itemId: first.id }] }))
+    await expect(createMockApi(storage).list()).rejects.toThrow('読み込めません')
+  })
+
+  it('保持件数を下げると古い履歴から削除し、デスクトップは同じ操作を IPC に渡す', async () => {
+    const api = createMockApi(memoryStorage())
+    for (let i = 0; i < 11; i++) await api.launchItem('fixture-item-1')
+    await api.launchItem('fixture-item-2')
+    await api.updateSettings({ historyLimit: 10 })
+    expect(await api.historySize()).toBe(10)
+    expect(await names(api, { scope: 'recent' })).toEqual(['ChatGPT', 'GitHub'])
+    expect(await names(api, { scope: 'frequent' })).toEqual(['GitHub', 'ChatGPT'])
+    expect(usageFrom([{ itemId: 'a', at: 1 }, { itemId: 'b', at: 2 }, { itemId: 'a', at: 3 }]))
+      .toEqual(new Map([['a', { count: 2, last: 2 }], ['b', { count: 1, last: 1 }]]))
+
+    const invoke = vi.fn().mockResolvedValue(7)
+    vi.stubGlobal('window', { __TAURI__: { core: { invoke } } })
+    const native = createDesktopApi()
+    expect(await native.historySize()).toBe(7)
+    await native.clearHistory()
+    expect(invoke.mock.calls).toEqual([['history_size', undefined], ['clear_history', undefined]])
   })
 })

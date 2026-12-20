@@ -1,6 +1,6 @@
 use crate::{blocking, failure, locked, AppState, NativeResult};
 use serde::Deserialize;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use toberune_core::{classify_target, ItemKind};
 use toberune_storage::{Folder, Item, ItemInput, ItemPage, ListQuery, Store};
@@ -129,6 +129,15 @@ pub async fn delete_folder(app: AppHandle, id: String) -> NativeResult<()> {
 }
 
 #[tauri::command]
+pub async fn clear_history(app: AppHandle) -> NativeResult<()> {
+    query(app, true, |s| s.clear_history()).await
+}
+#[tauri::command]
+pub async fn history_size(app: AppHandle) -> NativeResult<u64> {
+    query(app, false, |s| s.history_len()).await
+}
+
+#[tauri::command]
 pub async fn detect_kind(target: String) -> NativeResult<ItemKind> {
     blocking(move || Ok(classify_target(&target, toberune_platform::is_local_directory(&target)))).await
 }
@@ -191,8 +200,19 @@ pub async fn launch_item(app: AppHandle, window: WebviewWindow, id: String, conf
             }
         }
         toberune_platform::launch(&plan)?;
+        record_launch(&app, &id);
         Ok("opened")
     }).await
+}
+
+/// Only a launch the operating system accepted reaches the history. The item
+/// may have been deleted meanwhile; a failed record never fails the launch.
+fn record_launch(app: &AppHandle, id: &str) {
+    let state = app.state::<AppState>();
+    let Ok((true, limit)) = locked(&state.prefs).map(|prefs| (prefs.record_history, prefs.history_limit)) else { return };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64);
+    let recorded = locked(&state.store).is_ok_and(|mut store| store.record_launch(id, now, limit).is_ok());
+    if recorded { let _ = app.emit("data-changed", ()); }
 }
 
 /// Typed quick-search addresses open only as ordinary web links: the same

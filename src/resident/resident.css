@@ -49,7 +49,7 @@
   padding: 7px 12px; border-bottom: 1px solid var(--line);
 }
 .resident-heading h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: normal; }
-.resident-heading small, .resident-kind, .resident-host small, .resident-empty, .resident-mock-note { color: var(--muted); }
+.resident-heading small, .resident-kind, .resident-host small, .resident-empty, .resident-mock-note, .resident-note { color: var(--muted); }
 .resident-host .resident-close { margin-left: auto; padding: 0 7px; font-size: 19px; line-height: 24px; border: 0; }
 .resident-search-field { padding: 8px 10px 4px; }
 .resident-search-field input { width: 100%; }
@@ -92,7 +92,8 @@
   display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 8px 0; font-size: 12px;
 }
 .resident-shortcuts kbd { justify-self: end; font: inherit; color: var(--muted); }
-.resident-mock-note { margin: 8px 0; font-size: 11px; }
+.resident-mock-note, .resident-note { margin: 8px 0; font-size: 11px; }
+.resident-inline-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .resident-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 0; }
 .resident-settings .resident-actions {
   position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line);

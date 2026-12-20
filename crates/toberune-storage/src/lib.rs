@@ -1,6 +1,7 @@
 //! Local, versioned launcher storage. All writes are atomic, including batches.
 
 mod folders;
+mod history;
 mod items;
 mod query;
 
@@ -65,7 +66,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-        if !(0..=4).contains(&version) {
+        if !(0..=5).contains(&version) {
             return Err(StoreError::Version(version));
         }
         if version == 0 {
@@ -80,6 +81,9 @@ impl Store {
         if version < 4 {
             tx.execute_batch(include_str!("aliases-key.sql"))?;
             items::refresh_search_keys(&tx)?;
+        }
+        if version < 5 {
+            tx.execute_batch(include_str!("launch-history.sql"))?;
         }
         tx.commit()?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
