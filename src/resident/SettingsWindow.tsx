@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { api, searchEngineLabels } from '../api'
 import type { SearchEngine, Settings } from '../api'
@@ -8,7 +8,8 @@ import { describeError } from './launch'
 import { showNotice } from './navigation'
 
 type Options = Pick<Settings, 'closeAction' | 'autostart' | 'startupMode' | 'floatMode' | 'alwaysOnTop' | 'theme' | 'hotkey' |
-  'searchEngine'>
+  'searchEngine' | 'recordHistory' | 'historyLimit'>
+const historyLimits = [100, 500, 1000, 5000, 10000]
 
 interface Props {
   settings: Settings
@@ -24,6 +25,8 @@ export function SettingsWindow({ settings, onSaved, onClose }: Props) {
   const locked = useRef(false)
   const hotkeyInput = useRef<HTMLInputElement>(null)
   const form = { ...settings, ...changes }
+  const history = useHistoryCount()
+  const [clearing, setClearing] = useState<'idle' | 'confirm' | 'busy'>('idle')
 
   function edit<K extends keyof Options>(field: K, value: Options[K]) {
     setChanges(previous => {
@@ -53,6 +56,20 @@ export function SettingsWindow({ settings, onSaved, onClose }: Props) {
     } finally {
       locked.current = false
       setBusy(false)
+    }
+  }
+
+  async function clearHistory() {
+    setClearing('busy')
+    setError('')
+    try {
+      await api.clearHistory()
+      history.refresh()
+      showNotice('起動履歴を消去しました。')
+    } catch (cause) {
+      setError(describeError(cause))
+    } finally {
+      setClearing('idle')
     }
   }
 
@@ -123,6 +140,32 @@ export function SettingsWindow({ settings, onSaved, onClose }: Props) {
           </label>
         </fieldset>
         <fieldset disabled={busy}>
+          <legend>起動履歴</legend>
+          <label className="resident-setting"><span>起動履歴を記録</span>
+            <input type="checkbox" checked={form.recordHistory} onChange={e => edit('recordHistory', e.target.checked)} />
+          </label>
+          <label className="resident-setting"><span>保持する起動回数</span>
+            <select value={form.historyLimit} onChange={e => edit('historyLimit', Number(e.target.value))}>
+              {[...new Set([...historyLimits, form.historyLimit])].sort((a, b) => a - b).map(limit =>
+                <option key={limit} value={limit}>{limit.toLocaleString('ja-JP')} 回</option>)}
+            </select>
+          </label>
+          {clearing === 'idle' ? <div className="resident-setting">
+            <span>{history.count === null ? '記録済みの履歴' : `記録済み ${history.count.toLocaleString('ja-JP')} 回`}</span>
+            <button type="button" disabled={!history.count} onClick={() => setClearing('confirm')}>履歴を消去…</button>
+          </div> : <div className="resident-setting" role="group" aria-label="起動履歴の消去"
+            onKeyDown={event => {
+              if (event.key === 'Escape' && clearing === 'confirm') { event.preventDefault(); setClearing('idle') }
+            }}>
+            <span>起動履歴をすべて消去しますか？</span>
+            <div className="resident-inline-actions">
+              <button type="button" autoFocus disabled={clearing === 'busy'} onClick={() => setClearing('idle')}>キャンセル</button>
+              <button type="button" disabled={clearing === 'busy'} onClick={() => void clearHistory()}>消去する</button>
+            </div>
+          </div>}
+          <p className="resident-note">最近使用順・使用頻度順の並びと高速検索の順位に使います。記録を止めても、記録済みの履歴は残ります。</p>
+        </fieldset>
+        <fieldset disabled={busy}>
           <legend>キーボード</legend>
           <div className="resident-setting resident-hotkey-setting">
             <label htmlFor="resident-hotkey">高速検索のホットキー</label>
@@ -161,4 +204,25 @@ export function SettingsWindow({ settings, onSaved, onClose }: Props) {
       </form>
     </section>
   )
+}
+
+/** The retained launches, updated when another window changes the data. */
+function useHistoryCount() {
+  const [count, setCount] = useState<number | null>(null)
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    let live = true
+    let stop: (() => void) | undefined
+    void api.onChange(() => setRevision(value => value + 1)).then(unlisten => {
+      if (live) stop = unlisten
+      else unlisten()
+    }, () => {})
+    return () => { live = false; stop?.() }
+  }, [])
+  useEffect(() => {
+    let live = true
+    void api.historySize().then(value => { if (live) setCount(value) }, () => { if (live) setCount(null) })
+    return () => { live = false }
+  }, [revision])
+  return { count, refresh: () => setRevision(value => value + 1) }
 }

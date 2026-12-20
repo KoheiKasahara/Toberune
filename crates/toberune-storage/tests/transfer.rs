@@ -208,7 +208,8 @@ fn backups_restore_the_chosen_generation_and_keep_the_data_they_replace() {
     let mut store = Store::open(dir.path().join("live.sqlite3")).unwrap();
     assert!(list_backups(&backups).unwrap().is_empty());
     let folder = store.create_folder("保存時", None).unwrap();
-    store.create_item(&web("保存時の項目", "https://saved.example/", Some(&folder.id))).unwrap();
+    let kept = store.create_item(&web("保存時の項目", "https://saved.example/", Some(&folder.id))).unwrap();
+    store.record_launch(&kept.id, 1_797_649_000_000, 100).unwrap();
     store.set_setting("settings", &serde_json::json!({ "theme": "dark" })).unwrap();
     let saved = store.create_backup(&backups, at(1_797_649_445)).unwrap();
     assert_eq!(saved.name, "toberune-20261219-030405.sqlite3");
@@ -223,9 +224,14 @@ fn backups_restore_the_chosen_generation_and_keep_the_data_they_replace() {
 
     store.delete_items(&[store.list(&ListQuery::default()).unwrap().items[0].id.clone()]).unwrap();
     store.create_item(&web("後から追加", "https://later.example/", None)).unwrap();
+    assert_eq!(store.history_len().unwrap(), 0, "deleting the item removed its launches");
     let safety = store.restore_backup(&backups, &saved.name, at(1_797_649_500)).unwrap();
     assert_eq!(safety.kind, BackupKind::BeforeRestore);
     assert_eq!(names(&store), ["保存時の項目"]);
+    // The launch history is part of the generation and still drives the recent order.
+    assert_eq!(store.history_len().unwrap(), 1);
+    let recent = store.list(&ListQuery { sort: toberune_storage::SortKey::Recent, ..Default::default() }).unwrap();
+    assert_eq!(recent.items[0].id, kept.id);
     assert_eq!(store.list(&ListQuery { text: "保存時".into(), ..Default::default() }).unwrap().total, 1);
     assert_eq!(store.get_setting("settings").unwrap(), Some(serde_json::json!({ "theme": "dark" })));
     store.create_item(&web("復元後", "https://after.example/", Some(&folder.id))).unwrap();
@@ -235,6 +241,7 @@ fn backups_restore_the_chosen_generation_and_keep_the_data_they_replace() {
                [BackupKind::BeforeRestore, BackupKind::Backup]);
     store.restore_backup(&backups, &safety.name, at(1_797_649_600)).unwrap();
     assert_eq!(names(&store), ["後から追加"]);
+    assert_eq!(store.history_len().unwrap(), 0);
     drop(store);
     let reopened = Store::open(dir.path().join("live.sqlite3")).unwrap();
     assert_eq!(names(&reopened), ["後から追加"]);
@@ -293,15 +300,21 @@ fn an_older_schema_backup_is_migrated_before_it_replaces_the_data() {
     std::fs::create_dir_all(&backups).unwrap();
     let name = "toberune-20250101-000000.sqlite3";
     {
-        // A version 3 database: aliases_key does not exist and kana keys are unfolded.
+        // A version 3 database: no launch history, aliases_key does not exist
+        // and kana keys are unfolded.
         let mut current = Store::open(backups.join(name)).unwrap();
         current.create_item(&ItemInput { aliases: vec!["ぎじろく".into()], ..web("議事録", "https://minutes.example/", None) }).unwrap();
         drop(current);
         let conn = Connection::open(backups.join(name)).unwrap();
-        conn.execute_batch("PRAGMA journal_mode = DELETE; ALTER TABLE items DROP COLUMN aliases_key; PRAGMA user_version = 3;").unwrap();
+        conn.execute_batch("PRAGMA journal_mode = DELETE; DROP TABLE launch_history;
+            DROP INDEX items_recent; DROP INDEX items_frequent;
+            ALTER TABLE items DROP COLUMN launch_count; ALTER TABLE items DROP COLUMN last_launch;
+            ALTER TABLE items DROP COLUMN aliases_key; PRAGMA user_version = 3;").unwrap();
     }
     let mut store = Store::in_memory().unwrap();
     store.restore_backup(&backups, name, at(1_797_649_445)).unwrap();
     let result = store.list(&ListQuery { text: "ギジロク".into(), sort: toberune_storage::SortKey::Relevance, ..Default::default() }).unwrap();
     assert_eq!(result.items.iter().map(|i| i.input.name.as_str()).collect::<Vec<_>>(), ["議事録"]);
+    store.record_launch(&result.items[0].id, 1_797_649_446_000, 100).unwrap();
+    assert_eq!(store.history_len().unwrap(), 1);
 }

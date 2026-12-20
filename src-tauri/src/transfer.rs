@@ -119,22 +119,27 @@ pub async fn create_backup(app: AppHandle) -> NativeResult<BackupEntry> {
     }).await
 }
 
-/// Links and folders return to the chosen generation. Settings keep their
-/// current values: the hotkey, autostart and float mode already applied in
-/// this process are written back over the restored row.
+/// Links, folders and the launch history return to the chosen generation.
+/// Settings keep their current values: the hotkey, autostart and float mode
+/// already applied in this process are written back over the restored row.
 #[tauri::command]
 pub async fn restore_backup(app: AppHandle, name: String) -> NativeResult<BackupEntry> {
     blocking(move || {
         let dir = backup_dir(&app)?;
         let state = app.state::<AppState>();
         let _settings_update = locked(&state.update_gate)?;
-        let settings = serde_json::to_value(&*locked(&state.prefs)?).map_err(failure)?;
+        let (settings, history_limit) = {
+            let prefs = locked(&state.prefs)?;
+            (serde_json::to_value(&*prefs).map_err(failure)?, prefs.history_limit)
+        };
         let safety = {
             let mut store = locked(&state.store)?;
             let safety = store.restore_backup(&dir, &name, SystemTime::now()).map_err(failure)?;
-            // The restore has already succeeded. If this write fails, the
-            // applied settings remain in memory and are saved with the next change.
+            // The restore has already succeeded. If these writes fail, the
+            // applied settings remain in memory and are saved with the next
+            // change, and the next recorded launch trims the history.
             let _ = store.set_setting("settings", &settings);
+            let _ = store.trim_history(history_limit);
             safety
         };
         locked(&state.confirmations)?.clear();

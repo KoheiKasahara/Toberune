@@ -91,7 +91,7 @@ export function DataSettings({ disabled }: { disabled: boolean }) {
       <button type="button" aria-label="ブックマーク HTML を取り込む" onClick={() => void importBookmarks()}>取り込む…</button>
     </div>
     <div className="resident-setting"><span>Toberune 形式（JSON）</span>
-      <div className="resident-data-buttons">
+      <div className="resident-inline-actions">
         <button type="button" aria-label="JSON を取り込む" onClick={() => void importData()}>取り込む…</button>
         <button type="button" aria-label="すべて JSON に書き出す" onClick={() => void exportAll()}>すべて書き出す…</button>
       </div>

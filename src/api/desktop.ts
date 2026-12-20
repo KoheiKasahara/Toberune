@@ -68,6 +68,8 @@ export function createDesktopApi(): LauncherApi {
     launchItem: (id, confirmed = false, expected) => command('launch_item', { id, confirmed, expected: expected ?? null }),
     openUrl: (url) => command('open_url', { url }),
     webSearch: (text) => command('web_search', { text }),
+    clearHistory: () => command('clear_history'),
+    historySize: () => command('history_size'),
     detectKind: (target) => command('detect_kind', { target }),
     itemIcon: (id) => command('item_icon', { id }),
     importPaths: async (paths, folderId) => command('import_paths', { paths: validateDropTargets(paths), folderId }),

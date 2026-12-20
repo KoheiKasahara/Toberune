@@ -96,7 +96,7 @@ pub fn run() -> tauri::Result<()> {
             data::list_items,data::list_folders,data::get_item,data::create_item,data::create_items,data::update_item,
             data::set_pinned,data::set_favorite,data::duplicate_items,data::delete_items,data::move_items,data::reorder_items,
             data::detect_kind,data::create_folder,data::rename_folder,data::move_folder,data::delete_folder,data::import_paths,data::launch_item,data::item_icon,
-            data::open_url,data::web_search,windows::toggle_maximize_main,windows::is_main_maximized,
+            data::open_url,data::web_search,data::clear_history,data::history_size,windows::toggle_maximize_main,windows::is_main_maximized,
             transfer::import_bookmarks,transfer::import_data,transfer::export_data,
             transfer::list_backups,transfer::create_backup,transfer::restore_backup,
             settings::get_settings,settings::update_settings,settings::get_startup_notice,windows::show_window,windows::hide_window,

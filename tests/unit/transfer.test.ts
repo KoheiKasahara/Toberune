@@ -98,6 +98,18 @@ describe('ブラウザモックのバックアップ', () => {
     await expect(api.restoreBackup('missing.sqlite3')).rejects.toThrow('見つかりません')
   })
 
+  it('世代は起動履歴も含み、復元後は現在の保持件数に合わせる', async () => {
+    const api = createMockApi(memoryStorage())
+    for (let index = 0; index < 12; index++) await api.launchItem('fixture-item-1')
+    expect(await api.historySize()).toBe(12)
+    const saved = await api.createBackup()
+    await api.clearHistory()
+    await api.updateSettings({ historyLimit: 10 })
+    await api.restoreBackup(saved.name)
+    expect(await api.historySize()).toBe(10)
+    expect((await api.list({ sort: 'recent' })).items[0].id).toBe('fixture-item-1')
+  })
+
   it('通常の世代は 10、復元前の退避は 3 まで保持する', async () => {
     const api = createMockApi(memoryStorage())
     for (let index = 0; index < 12; index++) await api.createBackup()

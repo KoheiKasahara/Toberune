@@ -1,5 +1,6 @@
 import { prototypeCollection } from './fixtures'
-import { classifyTarget, cleanInput, cleanName, inputFromTarget, queryItems, validateDropTargets, webUrlFromInput } from './model'
+import { classifyTarget, cleanInput, cleanName, inputFromTarget, queryItems, usageFrom, validateDropTargets, webUrlFromInput } from './model'
+import type { Launch } from './model'
 import { simulateLaunch } from './mock-launch'
 import { persistentValue } from './mock-persistence'
 import type { MockStorage } from './mock-persistence'
@@ -13,6 +14,8 @@ interface Collection {
   version: 1
   folders: Folder[]
   items: Item[]
+  /** Retained launches, oldest first. Saved data from before the history has none. */
+  history: Launch[]
 }
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -32,10 +35,15 @@ function isItem(value: unknown): value is Item {
     typeof value.memo === 'string' && typeof value.favorite === 'boolean' && typeof value.pinned === 'boolean' &&
     strings(value.tags) && strings(value.aliases) && strings(value.args)
 }
+function isLaunch(value: unknown): value is Launch {
+  return record(value) && typeof value.itemId === 'string' && Number.isSafeInteger(value.at)
+}
 function decodeCollection(value: unknown): Collection {
+  const history = record(value) && value.history !== undefined ? value.history : []
   if (!record(value) || value.version !== 1 || !Array.isArray(value.items) || !Array.isArray(value.folders) ||
-      !value.items.every(isItem) || !value.folders.every(isFolder)) throw new Error('無効なデータ形式です。')
-  return { version: 1, folders: value.folders, items: value.items }
+      !value.items.every(isItem) || !value.folders.every(isFolder) || !Array.isArray(history) ||
+      !history.every(isLaunch)) throw new Error('無効なデータ形式です。')
+  return { version: 1, folders: value.folders, items: value.items, history }
 }
 interface MockBackup extends BackupEntry { data: Omit<Collection, 'version'> }
 interface Backups { version: 1; entries: MockBackup[] }
@@ -48,8 +56,8 @@ function decodeBackups(value: unknown): Backups {
     entries: value.entries.map((entry: unknown) => {
       if (!record(entry) || typeof entry.name !== 'string' || (entry.kind !== 'backup' && entry.kind !== 'beforeRestore') ||
           !Number.isSafeInteger(entry.createdAt) || !Number.isSafeInteger(entry.size)) throw new Error('無効なバックアップ形式です。')
-      const { folders, items } = decodeCollection({ version: 1, ...(record(entry.data) ? entry.data : {}) })
-      return { name: entry.name, kind: entry.kind, createdAt: entry.createdAt as number, size: entry.size as number, data: { folders, items } }
+      const { folders, items, history } = decodeCollection({ version: 1, ...(record(entry.data) ? entry.data : {}) })
+      return { name: entry.name, kind: entry.kind, createdAt: entry.createdAt as number, size: entry.size as number, data: { folders, items, history } }
     }),
   }
 }
@@ -112,7 +120,7 @@ function noListener(): () => void { return () => undefined }
 
 export function createMockApi(storage?: MockStorage): LauncherApi {
   const collection = persistentValue<Collection>('toberune.mock.v1', storage,
-    () => ({ version: 1, ...prototypeCollection() }), decodeCollection)
+    () => ({ version: 1, ...prototypeCollection(), history: [] }), decodeCollection)
   const preferences = persistentValue<Settings>('toberune.mock.settings.v1', storage, initialSettings, (value) => {
     if (!record(value)) throw new Error('設定の形式が無効です。')
     return applySettings(initialSettings(), value)
@@ -120,9 +128,10 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
   const backups = persistentValue<Backups>('toberune.mock.backups.v1', storage, () => ({ version: 1, entries: [] }), decodeBackups)
   // Entries stay in creation order; the oldest of a kind beyond its limit is removed.
   const saveBackup = (kind: BackupKind) => backups.change((state) => {
-    const { folders, items } = collection.read()
+    // Like the Windows backup, a generation holds the launch history with the items.
+    const { folders, items, history } = collection.read()
     const now = Date.now()
-    const data = structuredClone({ folders, items })
+    const data = structuredClone({ folders, items, history })
     const entry = {
       name: backupName(kind, now, new Set(state.entries.map((existing) => existing.name))),
       kind, createdAt: Math.floor(now / 1000) * 1000, size: JSON.stringify(data).length, data,
@@ -146,7 +155,10 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
   }
   return {
     mode: 'mock',
-    list: async (query = {}) => structuredClone(queryItems(collection.read().items, query)),
+    list: async (query = {}) => {
+      const { items, history } = collection.read()
+      return structuredClone(queryItems(items, query, usageFrom(history)))
+    },
     folders: async () => structuredClone([...collection.read().folders].sort((a, b) => a.position - b.position)),
     getItem: async (id) => structuredClone(byId(collection.read().items, id)),
     createItem: (input) => collection.change((state) => insert(state, [input])[0]),
@@ -166,6 +178,7 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
     deleteItems: (ids) => collection.change((state) => {
       const rows = new Set(selectedRows(state, ids))
       state.items = state.items.filter((item) => !rows.has(item))
+      state.history = state.history.filter((entry) => !ids.includes(entry.itemId))
     }),
     moveItems: (ids, folderId, beforeId = null) => collection.change((state) => move(state, ids, beforeId, folderId)),
     reorderItems: (ids, beforeId = null) => collection.change((state) => move(state, ids, beforeId)),
@@ -212,7 +225,22 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       const inputs = validateDropTargets(paths).map((target) => inputFromTarget(target, folderId))
       return collection.change((state) => insert(state, inputs))
     },
-    launchItem: async (id, confirmed = false, expected) => simulateLaunch(byId(collection.read().items, id), confirmed, expected),
+    launchItem: async (id, confirmed = false, expected) => {
+      const result = simulateLaunch(byId(collection.read().items, id), confirmed, expected)
+      const { recordHistory, historyLimit } = preferences.read()
+      // Like the desktop, only a launch that went ahead is recorded, and a
+      // failed record does not fail the launch.
+      if (result === 'simulated' && recordHistory) {
+        await collection.change((state) => {
+          if (state.items.some((item) => item.id === id)) {
+            state.history = [...state.history, { itemId: id, at: Date.now() }].slice(-historyLimit)
+          }
+        }).catch(() => undefined)
+      }
+      return result
+    },
+    clearHistory: () => collection.change((state) => { state.history = [] }),
+    historySize: async () => collection.read().history.length,
     openUrl: async (url) => {
       if (webUrlFromInput(url) !== url) throw new Error('HTTP(S) の URL を入力してください。')
       return 'simulated'
@@ -253,13 +281,22 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       await collection.change((state) => {
         state.folders = structuredClone(chosen.data.folders)
         state.items = structuredClone(chosen.data.items)
+        // The current settings stay, so the restored history follows the current limit.
+        state.history = structuredClone(chosen.data.history).slice(-preferences.read().historyLimit)
       })
       return safety
     },
     itemIcon: async () => null,
     onDropPaths: async () => noListener(),
     getSettings: async () => structuredClone(preferences.read()),
-    updateSettings: (patch) => preferences.change((current) => Object.assign(current, applySettings(current, patch))),
+    updateSettings: async (patch) => {
+      const settings = await preferences.change((current) => Object.assign(current, applySettings(current, patch)))
+      // A lower limit applies now instead of at the next launch.
+      if (collection.read().history.length > settings.historyLimit) {
+        await collection.change((state) => { state.history = state.history.slice(-settings.historyLimit) })
+      }
+      return settings
+    },
     getStartupNotice: async () => null,
     onChange: async (handler) => collection.subscribe(handler),
     onSettingsChange: async (handler) => preferences.subscribe(handler),

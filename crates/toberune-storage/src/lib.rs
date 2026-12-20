@@ -2,6 +2,7 @@
 
 mod backup;
 mod folders;
+mod history;
 mod items;
 mod query;
 mod transfer;
@@ -76,7 +77,7 @@ impl Store {
     }
 }
 
-pub(crate) const SCHEMA_VERSION: i64 = 4;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 
 /// Bring a database to the current schema in one transaction. Also used for a
 /// backup that is about to be restored, before it replaces the live data.
@@ -98,6 +99,9 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     if version < 4 {
         tx.execute_batch(include_str!("aliases-key.sql"))?;
         items::refresh_search_keys(&tx)?;
+    }
+    if version < 5 {
+        tx.execute_batch(include_str!("launch-history.sql"))?;
     }
     tx.commit()?;
     Ok(())
