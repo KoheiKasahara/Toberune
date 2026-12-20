@@ -9,7 +9,6 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-png = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 tokio = { version = "1", features = ["sync", "time"] }
