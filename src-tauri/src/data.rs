@@ -157,7 +157,8 @@ pub async fn launch_item(app: AppHandle, window: WebviewWindow, id: String, conf
         let plan = toberune_platform::prepare_launch(&input.target, input.kind, &input.args, directory)?;
         // The plan passed to the operating system is built from exactly the
         // snapshot compared here; a concurrent edit cannot substitute targets.
-        if confirmed || plan.confirmation_required {
+        let ask = plan.confirmation_required && locked(&state.prefs)?.confirm_launch;
+        if confirmed || ask {
             let mut pending = locked(&state.confirmations)?;
             let approved = pending.remove(&label).is_some_and(|old| confirmed && old.approves(&id, &input, expected.as_ref()));
             if !approved {

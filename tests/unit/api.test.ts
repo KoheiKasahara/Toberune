@@ -139,6 +139,18 @@ describe('対象と起動の境界', () => {
     await expect(api.launchItem(blocked.id)).rejects.toThrow()
   })
 
+  it('起動前の確認を設定で止められ、無効な対象は引き続き拒否する', async () => {
+    const api = createMockApi(memoryStorage())
+    const app = await api.createItem({ name: 'エディタ', target: 'C:\\Tools\\app.exe', kind: 'app', args: [] })
+    const blocked = await api.createItem({ name: '無効な URI', kind: 'uri', target: 'about:blank' })
+    expect((await api.getSettings()).confirmLaunch).toBe(true)
+    await api.updateSettings({ confirmLaunch: false })
+    expect(await api.launchItem(app.id)).toBe('simulated')
+    await expect(api.launchItem(blocked.id)).rejects.toThrow()
+    await api.updateSettings({ confirmLaunch: true })
+    expect(await api.launchItem(app.id)).toBe('confirmationRequired')
+  })
+
   it('デスクトップ通信に失敗した場合もモックに切り替えない', async () => {
     const offline = createDesktopApi()
     expect(offline.mode).toBe('unavailable')

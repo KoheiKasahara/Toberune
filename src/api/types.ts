@@ -70,6 +70,8 @@ export interface Settings {
   recordHistory: boolean
   /** The number of launches the history retains, 10 to 10,000. */
   historyLimit: number
+  /** Applications, scripts, shortcuts, custom URIs and similar targets ask before launching only while this is on. */
+  confirmLaunch: boolean
 }
 /** What an import does with a link whose target is already registered or repeated in the file. */
 export type DuplicatePolicy = 'skip' | 'add'
@@ -94,7 +96,7 @@ export const defaultSettings: Readonly<Settings> = {
   theme: 'light', view: 'list', sort: 'manual', descending: false, columnWidths: {},
   hotkey: 'Alt+K', closeAction: 'tray', autostart: false,
   startupMode: 'main', floatMode: 'dock', alwaysOnTop: true, searchEngine: 'google',
-  recordHistory: true, historyLimit: 1000,
+  recordHistory: true, historyLimit: 1000, confirmLaunch: true,
 }
 export interface LauncherApi {
   readonly mode: RuntimeMode
