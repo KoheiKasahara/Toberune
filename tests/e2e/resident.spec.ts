@@ -26,7 +26,7 @@ test('@smoke 高速検索のキーボード選択・起動・Esc復帰', async (
   await expect(results.first()).toHaveAttribute('aria-selected', 'true')
   await search.press('Enter')
   await expect(search).toBeHidden()
-  await page.keyboard.press('Control+Alt+Space')
+  await page.keyboard.press('Alt+KeyK')
   await expect(search).toBeFocused()
   await search.fill('一致しない検索語句')
   await expect(results).toHaveCount(1)
@@ -39,7 +39,7 @@ test('高速検索は名前の一致を先に並べ、URL を直接開き、一�
   await openManager(page)
   // Many sample targets contain example; the new name match is last in manual order.
   await createItem(page, 'Example 社内ポータル', 'https://intra.invalid/portal')
-  await page.keyboard.press('Control+Alt+Space')
+  await page.keyboard.press('Alt+KeyK')
   const search = page.getByRole('combobox', { name: 'リンクを検索', exact: true })
   await expect(search).toBeFocused()
   const results = page.getByRole('listbox', { name: '検索候補' }).getByRole('option')
@@ -56,7 +56,7 @@ test('高速検索は名前の一致を先に並べ、URL を直接開き、一�
   await expect(search).toBeHidden()
   await expect(page.getByText('https://example.org/new を開く（ブラウザモック）')).toBeVisible()
 
-  await page.keyboard.press('Control+Alt+Space')
+  await page.keyboard.press('Alt+KeyK')
   await expect(search).toBeFocused()
   await search.fill('ぜんぜん一致しない')
   await expect(results).toHaveCount(1)
@@ -67,9 +67,9 @@ test('高速検索は名前の一致を先に並べ、URL を直接開き、一�
   await expect(page.getByText('「Example」を Web で検索（ブラウザモック）')).toBeVisible()
 
   // The hotkey closes quick search when it is already open.
-  await page.keyboard.press('Control+Alt+Space')
+  await page.keyboard.press('Alt+KeyK')
   await expect(search).toBeFocused()
-  await page.keyboard.press('Control+Alt+Space')
+  await page.keyboard.press('Alt+KeyK')
   await expect(search).toBeHidden()
   await expect(itemRow(page, 'GitHub')).toBeVisible()
 })
@@ -214,7 +214,7 @@ test('設定の編集中に別窓が保存・再表示・高速検索をして�
 
   const cancel = first.getByRole('button', { name: 'キャンセル' })
   await cancel.focus()
-  await page.keyboard.press('Control+Alt+Space')
+  await page.keyboard.press('Alt+KeyK')
   const quick = page.getByRole('combobox', { name: 'リンクを検索', exact: true })
   await expect(quick).toBeFocused()
   await quick.press('Escape')
@@ -223,6 +223,6 @@ test('設定の編集中に別窓が保存・再表示・高速検索をして�
   await cancel.click()
   await expect(itemRow(page, 'GitHub')).toBeVisible()
   const reopened = await settings(page)
-  await expect(reopened.getByLabel('高速検索のホットキー')).toHaveValue('Ctrl+Alt+Space')
+  await expect(reopened.getByLabel('高速検索のホットキー')).toHaveValue('Alt+K')
   await expect(reopened.getByRole('combobox', { name: '外観', exact: true })).toHaveValue('dark')
 })

@@ -109,7 +109,7 @@ describe('ブラウザのコレクション', () => {
     await expect(api.updateSettings({ hotkey: 'Ctrl+' })).rejects.toThrow()
     await expect(api.updateSettings({ columnWidths: { tags: 0 } })).rejects.toThrow()
     expect(await createMockApi(storage).getSettings()).toMatchObject({
-      theme: 'dark', view: 'cards', hotkey: 'Ctrl+Alt+Space', columnWidths: { name: 370, target: 220 },
+      theme: 'dark', view: 'cards', hotkey: 'Alt+K', columnWidths: { name: 370, target: 220 },
     })
   })
 })

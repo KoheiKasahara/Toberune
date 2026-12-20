@@ -46,9 +46,9 @@ public static class ToberuneSmokeWindow {
 
     public static void SendChecked(IntPtr window, uint pid, bool escape) {
         var keys = escape ? new[] { Key(0x1b, false), Key(0x1b, true) } :
-            new[] { Key(0x11, false), Key(0x12, false), Key(0x20, false),
-                    Key(0x20, true), Key(0x12, true), Key(0x11, true) };
-        foreach (int key in new[] { 0x10, 0x11, 0x12, 0x5b, 0x5c, 0x20, 0x1b }) {
+            new[] { Key(0x12, false), Key(0x4b, false),
+                    Key(0x4b, true), Key(0x12, true) };
+        foreach (int key in new[] { 0x10, 0x11, 0x12, 0x5b, 0x5c, 0x4b, 0x1b }) {
             if (GetAsyncKeyState(key) < 0) throw new InvalidOperationException("A test key is already held. Input cancelled.");
         }
         if (!IsOwnedForeground(window, pid)) throw new InvalidOperationException("The test-owned window lost focus. Input cancelled.");
@@ -146,7 +146,7 @@ function Test-GlobalQuickSearch($App, [IntPtr]$MainWindow) {
     $quickHandle = [IntPtr]::Zero
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        if ($App.HasExited) { throw 'Toberune exited after Ctrl+Alt+Space.' }
+        if ($App.HasExited) { throw 'Toberune exited after Alt+K.' }
         try {
             $quick = $root.FindFirst([Windows.Automation.TreeScope]::Children, $ownedWindow)
             if ($quick) {
@@ -161,7 +161,7 @@ function Test-GlobalQuickSearch($App, [IntPtr]$MainWindow) {
         Start-Sleep -Milliseconds 50
     } while ($timer.Elapsed.TotalSeconds -lt 20)
     if (-not [ToberuneSmokeWindow]::IsOwnedForeground($quickHandle, $App.Id)) {
-        throw 'Ctrl+Alt+Space did not expose a visible search input in the foreground Toberune quick window within 20 seconds. Esc was not sent.'
+        throw 'Alt+K did not expose a visible search input in the foreground Toberune quick window within 20 seconds. Esc was not sent.'
     }
     Write-Output "warmHotkeyToQuickInputMs=$($shortcutWatch.ElapsedMilliseconds)"
     [ToberuneSmokeWindow]::SendChecked($quickHandle, $App.Id, $true)
@@ -172,7 +172,7 @@ function Test-GlobalQuickSearch($App, [IntPtr]$MainWindow) {
         Start-Sleep -Milliseconds 50
     }
     if ($App.HasExited) { throw 'Toberune exited while closing quick search.' }
-    Write-Output 'globalHotkey=Ctrl+Alt+Space quickSearchInput=visible escape=closed'
+    Write-Output 'globalHotkey=Alt+K quickSearchInput=visible escape=closed'
 }
 
 function Test-TrayReturn($app, $handle, $TraySeconds) {

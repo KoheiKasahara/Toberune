@@ -31,7 +31,7 @@ export function applySettings(current: Settings, patch: Partial<Settings>): Sett
     }
   }
   if (typeof settings.hotkey !== 'string' || !validHotkey(settings.hotkey)) {
-    throw new Error('ホットキーを Ctrl+Alt+Space などの形式で指定してください。')
+    throw new Error('ホットキーを Alt+K などの形式で指定してください。')
   }
   return settings
 }
