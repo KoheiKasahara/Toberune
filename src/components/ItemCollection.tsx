@@ -24,6 +24,7 @@ export interface CollectionHandle {
 interface Props {
   ref: Ref<CollectionHandle>
   query: ListQuery
+  smartFolderId?: string | null
   revision: number
   settings: Settings
   selection: ReadonlySet<string>
@@ -40,18 +41,28 @@ interface Props {
 }
 
 /** Page in viewport-sized blocks. Normal scrolling never fetches the entire result set. */
-function usePage(query: ListQuery | null, revision: number, first: number, visible: number, onError: Props['onError']) {
+function usePage(
+  query: ListQuery | null,
+  smartFolderId: string | null | undefined,
+  revision: number,
+  first: number,
+  visible: number,
+  onError: Props['onError'],
+) {
   const offset = Math.floor(first / PAGE) * PAGE
   const limit = Math.max(PAGE, Math.ceil((first + visible - offset) / PAGE) * PAGE)
   const [page, setPage] = useState<(ItemPage & { offset: number }) | null>(null)
   useEffect(() => {
-    if (!query) return
+    if (!query && !smartFolderId) return
     let current = true
-    void api.list({ ...query, offset, limit }).then(data => {
+    const req = smartFolderId
+      ? api.listSmartFolderItems(smartFolderId, offset, limit)
+      : api.list({ ...query!, offset, limit })
+    void req.then(data => {
       if (current) setPage({ ...data, offset })
     }).catch(error => { if (current) onError(error) })
     return () => { current = false }
-  }, [query, offset, limit, revision, onError])
+  }, [query, smartFolderId, offset, limit, revision, onError])
   return page
 }
 
@@ -67,7 +78,7 @@ function groupHeight(count: number, columns: number) {
   return count ? Math.ceil(count / columns) * (CARD + GAP) - GAP : 0
 }
 
-export function ItemCollection({ ref, query, revision, settings, selection, select, onCount,
+export function ItemCollection({ ref, query, smartFolderId, revision, settings, selection, select, onCount,
   onSort, onResize, onLaunch, onFavorite, onEdit, onMenu, onAction, onError }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const cursor = useRef<Cursor | null>(null)
@@ -84,14 +95,14 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
   const pitch = cards ? CARD + GAP : ROW
   const visible = (Math.ceil(size.height / pitch) + 2 * OVERSCAN + 1) * columns
   const favoritesQuery = useMemo<ListQuery | null>(() =>
-    cards && query.scope === 'all' && !query.text && !query.kind ? { ...query, scope: 'favorites' } : null,
-  [cards, query])
+    cards && !smartFolderId && query.scope === 'all' && !query.text && !query.kind ? { ...query, scope: 'favorites' } : null,
+  [cards, smartFolderId, query])
   const favFirst = firstVisible(scroll, SECTION, pitch, columns)
-  const favorites = usePage(favoritesQuery, revision, favFirst, visible, onError)
+  const favorites = usePage(favoritesQuery, null, revision, favFirst, visible, onError)
   const favoriteCount = favoritesQuery ? favorites?.total ?? 0 : 0
   const resultStart = cards ? (favoriteCount ? 2 * SECTION + groupHeight(favoriteCount, columns) : 0) : HEADER
   const first = firstVisible(scroll, resultStart, pitch, columns)
-  const results = usePage(query, revision, first, visible, onError)
+  const results = usePage(smartFolderId ? null : query, smartFolderId, revision, first, visible, onError)
   const count = results?.total ?? 0
 
   useLayoutEffect(() => {

@@ -1,6 +1,7 @@
 //! Local, versioned launcher storage. All writes are atomic, including batches.
 
 mod backup;
+mod features;
 mod folders;
 mod history;
 mod items;
@@ -11,8 +12,13 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 use thiserror::Error;
 pub use backup::{list_backups, BACKUP_GENERATIONS, RESTORE_GENERATIONS};
+pub use features::DEFAULT_WORKSPACE_ID;
 pub use toberune_core::transfer::{BackupEntry, BackupKind, DuplicatePolicy, ExportFile, ImportPlan, ImportReport};
-pub use toberune_core::{Folder, Item, ItemInput, ItemKind, ItemPage, ListQuery, Scope, SortKey};
+pub use toberune_core::{
+    AnalyticsSummary, DuplicateGroup, Folder, Item, ItemInput, ItemKind, ItemPage, KindCount,
+    LaunchGroup, LaunchGroupEntry, ListQuery, MaintenanceReport, PathReplacePreview, RankedItem,
+    Scope, SmartCriteria, SmartFolder, SnapshotEntry, SortKey, Workspace,
+};
 pub use transfer::{parse_export, read_import_file, utc_text, write_export};
 
 #[derive(Debug, Error)]
@@ -77,7 +83,7 @@ impl Store {
     }
 }
 
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 6;
 
 /// Bring a database to the current schema in one transaction. Also used for a
 /// backup that is about to be restored, before it replaces the live data.
@@ -102,6 +108,9 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     }
     if version < 5 {
         tx.execute_batch(include_str!("launch-history.sql"))?;
+    }
+    if version < 6 {
+        tx.execute_batch(include_str!("features-v6.sql"))?;
     }
     tx.commit()?;
     Ok(())

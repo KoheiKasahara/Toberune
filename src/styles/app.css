@@ -298,3 +298,13 @@ button, input, select, textarea { font: inherit; }
   .heading { flex-wrap: wrap; }
   .manager .titlebar button { padding-inline: 7px; }
 }
+
+.workspace-name[role="button"] { cursor: pointer; }
+.feature-list { display: grid; gap: 6px; margin-bottom: 10px; }
+.feature-row { display: flex; align-items: center; gap: 6px; }
+.feature-row .feature-select { flex: 1; text-align: left; }
+.feature-row.active .feature-select { font-weight: 600; border-color: var(--accent); }
+.feature-inline-add { display: flex; gap: 6px; margin-top: 6px; }
+.feature-inline-add input { flex: 1; }
+.template-param-field { display: grid; gap: 3px; margin: 6px 0; font-size: 12px; color: var(--muted); }
+.template-param-field input { width: 100%; font-size: 13px; }

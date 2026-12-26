@@ -2,9 +2,11 @@
 
 pub mod bookmarks;
 mod target;
+pub mod template;
 pub mod transfer;
 pub use bookmarks::parse_bookmarks;
 pub use target::classify_target;
+pub use template::{encode_uri_component, expand_template, extract_placeholders, has_placeholders};
 pub use transfer::{BackupEntry, BackupKind, DuplicatePolicy, ExportFile, ImportPlan, ImportReport};
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,7 @@ pub enum ItemKind {
     Script,
     Unc,
     Uri,
+    Snippet,
 }
 
 impl ItemKind {
@@ -36,6 +39,7 @@ impl ItemKind {
             Self::Script => "script",
             Self::Unc => "unc",
             Self::Uri => "uri",
+            Self::Snippet => "snippet",
         }
     }
 }
@@ -69,6 +73,8 @@ pub struct Item {
     #[serde(flatten)]
     pub input: ItemInput,
     pub position: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -78,6 +84,112 @@ pub struct Folder {
     pub parent_id: Option<String>,
     pub name: String,
     pub position: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    pub position: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SmartCriteria {
+    pub text: String,
+    pub kind: Option<ItemKind>,
+    pub tag: Option<String>,
+    pub favorite_only: bool,
+    pub pinned_only: bool,
+    pub unlaunched_only: bool,
+    pub min_launches: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartFolder {
+    pub id: String,
+    pub name: String,
+    pub criteria: SmartCriteria,
+    pub position: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchGroupEntry {
+    pub item_id: String,
+    #[serde(default)]
+    pub delay_ms: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchGroup {
+    pub id: String,
+    pub name: String,
+    pub entries: Vec<LaunchGroupEntry>,
+    pub position: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateGroup {
+    pub target: String,
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaintenanceReport {
+    pub missing_items: Vec<Item>,
+    pub duplicate_groups: Vec<DuplicateGroup>,
+    pub checked_local_count: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathReplacePreview {
+    pub item_id: String,
+    pub name: String,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KindCount {
+    pub kind: ItemKind,
+    pub count: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RankedItem {
+    pub id: String,
+    pub name: String,
+    pub kind: ItemKind,
+    pub count: u64,
+    pub last_launched_at: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyticsSummary {
+    pub total_items: u64,
+    pub total_launches: u64,
+    pub unlaunched_count: u64,
+    pub by_kind: Vec<KindCount>,
+    pub top_items: Vec<RankedItem>,
+    pub by_hour: Vec<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotEntry {
+    pub name: String,
+    pub target: String,
+    pub kind: ItemKind,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -92,6 +204,8 @@ pub enum Scope {
     Recent,
     /// Items with a retained launch, the most often launched first.
     Frequent,
+    /// Soft-deleted items awaiting restoration or permanent deletion.
+    Trash,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -114,6 +228,7 @@ pub enum SortKey {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ListQuery {
+    pub workspace_id: Option<String>,
     pub scope: Scope,
     pub folder_id: Option<String>,
     pub text: String,
@@ -127,6 +242,7 @@ pub struct ListQuery {
 impl Default for ListQuery {
     fn default() -> Self {
         Self {
+            workspace_id: None,
             scope: Scope::All,
             folder_id: None,
             text: String::new(),
@@ -202,7 +318,12 @@ fn clean_labels(values: &[String]) -> Result<Vec<String>, ValidationError> {
 impl ItemInput {
     pub fn cleaned(&self) -> Result<Self, ValidationError> {
         let target = self.target.trim();
-        if target.is_empty() || target.chars().any(char::is_control) {
+        let invalid_target = if self.kind == ItemKind::Snippet {
+            target.is_empty() || target.contains('\0')
+        } else {
+            target.is_empty() || target.chars().any(char::is_control)
+        };
+        if invalid_target {
             return Err(ValidationError("対象を入力してください。制御文字は使用できません。"));
         }
         if self.memo.contains('\0') {

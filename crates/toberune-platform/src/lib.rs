@@ -78,6 +78,9 @@ pub fn validate_drop_batch(targets: &[String]) -> Result<(), String> {
 /// Recompute the disposition from the target. Editable metadata can increase
 /// the confirmation level but cannot turn an executable into an ordinary URL.
 pub fn prepare_launch(target: &str, declared: ItemKind, args: &[String], directory: bool) -> Result<LaunchTarget, String> {
+    if declared == ItemKind::Snippet {
+        return Err("スニペットはクリップボードにコピーして使用します。".into());
+    }
     let target = target.trim();
     if target.is_empty() || target.chars().any(char::is_control) || args.iter().any(|s| s.contains('\0')) {
         return Err("対象または引数が正しくありません。".into());
@@ -113,6 +116,56 @@ pub fn prepare_launch(target: &str, declared: ItemKind, args: &[String], directo
     };
     Ok(LaunchTarget { target: resolved, args: args.to_vec(), executable, confirmation_required: confirm ||
         matches!(declared, ItemKind::App | ItemKind::Script | ItemKind::Shortcut | ItemKind::Uri | ItemKind::Unc) })
+}
+
+/// Capture currently open Explorer folders and top-level application executables.
+/// Implemented on Windows; returns an empty list on non-Windows hosts.
+#[cfg(not(windows))]
+pub fn capture_workspace_snapshot() -> Vec<toberune_core::SnapshotEntry> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+pub fn capture_workspace_snapshot() -> Vec<toberune_core::SnapshotEntry> {
+    use std::collections::HashSet;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = r#"
+$out = @()
+try {
+  $shell = New-Object -ComObject Shell.Application
+  foreach ($w in $shell.Windows()) {
+    $path = $w.Document.Folder.Self.Path
+    if ($path -and (Test-Path -LiteralPath $path)) {
+      $out += [PSCustomObject]@{ name = (Split-Path -Leaf $path); target = $path; kind = 'folder' }
+    }
+  }
+} catch {}
+Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path } | ForEach-Object {
+  $out += [PSCustomObject]@{ name = $_.ProcessName; target = $_.Path; kind = 'app' }
+}
+$out | ConvertTo-Json -Compress
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let Ok(output) = output else { return Vec::new() };
+    if !output.status.success() { return Vec::new(); }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() { return Vec::new(); }
+    let raw: Vec<toberune_core::SnapshotEntry> = if trimmed.starts_with('[') {
+        serde_json::from_str(trimmed).unwrap_or_default()
+    } else {
+        serde_json::from_str::<toberune_core::SnapshotEntry>(trimmed).into_iter().collect()
+    };
+    let mut seen = HashSet::new();
+    raw.into_iter()
+        .filter(|entry| !entry.target.trim().is_empty() && seen.insert(entry.target.to_ascii_lowercase()))
+        .collect()
 }
 
 #[cfg(test)]

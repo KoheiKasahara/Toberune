@@ -30,21 +30,36 @@ enum Placement<'a> {
 
 impl Store {
     pub fn folders(&self) -> Result<Vec<Folder>> {
-        let sql = "SELECT id, parent_id, name, position FROM folders ORDER BY position, id";
+        self.folders_in_workspace(None)
+    }
+
+    pub fn folders_in_workspace(&self, workspace_id: Option<&str>) -> Result<Vec<Folder>> {
+        let ws = workspace_id.unwrap_or(crate::DEFAULT_WORKSPACE_ID);
+        let sql = "SELECT id, parent_id, name, position FROM folders WHERE workspace_id = ?1 ORDER BY position, id";
         let mut statement = self.conn.prepare_cached(sql)?;
-        let rows = statement.query_map([], read_folder)?;
+        let rows = statement.query_map([ws], read_folder)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn create_folder(&mut self, name: &str, parent_id: Option<&str>) -> Result<Folder> {
+        self.create_folder_in_workspace(name, parent_id, None)
+    }
+
+    pub fn create_folder_in_workspace(
+        &mut self,
+        name: &str,
+        parent_id: Option<&str>,
+        workspace_id: Option<&str>,
+    ) -> Result<Folder> {
         let name = clean_name(name)?;
+        let ws = workspace_id.unwrap_or(crate::DEFAULT_WORKSPACE_ID);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_folder(&tx, parent_id)?;
         let folder = tx.query_row(
-            "INSERT INTO folders(parent_id, name, position)
-             VALUES (?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM folders))
+            "INSERT INTO folders(parent_id, name, position, workspace_id)
+             VALUES (?1, ?2, (SELECT COALESCE(MAX(position), -1) + 1 FROM folders), ?3)
              RETURNING id, parent_id, name, position",
-            params![parent_id, name], read_folder,
+            params![parent_id, name, ws], read_folder,
         )?;
         tx.commit()?;
         Ok(folder)

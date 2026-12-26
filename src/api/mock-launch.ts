@@ -3,8 +3,14 @@ import type { Item, LaunchResult, LaunchTarget } from './types'
 
 // Preview only. The Windows adapter independently classifies the actual target.
 export function simulateLaunch(item: Item, confirmed: boolean, expected?: LaunchTarget): LaunchResult {
-  if (confirmed && (!expected || item.kind !== expected.kind || item.target !== expected.target ||
+  if (item.kind === 'snippet') {
+    throw new Error('スニペットはクリップボードにコピーして使用します。')
+  }
+  if (confirmed && expected && (item.kind !== expected.kind || item.target !== expected.target ||
       item.args.length !== expected.args.length || item.args.some((arg, index) => arg !== expected.args[index]))) {
+    throw new Error('起動対象が変更されています。内容を再確認してください。')
+  }
+  if (confirmed && !expected) {
     throw new Error('起動対象が変更されています。内容を再確認してください。')
   }
   const actual = classifyTarget(item.target)

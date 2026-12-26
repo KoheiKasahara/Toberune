@@ -1,12 +1,34 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { expandTemplate, extractPlaceholders } from '../api/model'
 import type { Item, LauncherApi, LaunchResult } from '../api/types'
 
 export function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+export async function copyToClipboard(text: string): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      // Fallback below when clipboard permission is unavailable.
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    document.execCommand('copy')
+    area.remove()
+  }
+}
+
 interface LaunchCallbacks {
-  onSuccess(item: Item, result: Exclude<LaunchResult, 'confirmationRequired'>): void
+  onSuccess(item: Item, result: Exclude<LaunchResult, 'confirmationRequired'>, detail?: string): void
   onError(message: string): void
 }
 
@@ -15,9 +37,57 @@ export function useLaunchItem(api: LauncherApi, { onSuccess, onError }: LaunchCa
   const locked = useRef(false)
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState<Item | null>(null)
+  const [templatePending, setTemplatePending] = useState<{ item: Item; placeholders: string[] } | null>(null)
+
+  async function executeExpanded(item: Item, values: string[]) {
+    if (locked.current) return
+    locked.current = true
+    setBusy(true)
+    try {
+      const expanded = expandTemplate(item.target, values, item.kind === 'web' || item.kind === 'uri')
+      if (item.kind === 'snippet') {
+        await copyToClipboard(expanded)
+        await api.recordItemUsage(item.id).catch(() => undefined)
+        setTemplatePending(null)
+        onSuccess(item, 'opened', `${item.name} をクリップボードにコピーしました。`)
+        return
+      }
+      const result = await api.launchExpanded(item.id, expanded, item.kind, item.args)
+      setTemplatePending(null)
+      if (result !== 'confirmationRequired') {
+        onSuccess({ ...item, target: expanded }, result)
+      }
+    } catch (error) {
+      setTemplatePending(null)
+      onError(describeError(error))
+    } finally {
+      locked.current = false
+      setBusy(false)
+    }
+  }
 
   async function execute(item: Item, confirmed: boolean) {
     if (locked.current) return
+    const placeholders = extractPlaceholders(item.target)
+    if (!confirmed && placeholders.length > 0) {
+      setTemplatePending({ item, placeholders })
+      return
+    }
+    if (item.kind === 'snippet') {
+      locked.current = true
+      setBusy(true)
+      try {
+        await copyToClipboard(item.target)
+        await api.recordItemUsage(item.id).catch(() => undefined)
+        onSuccess(item, 'opened', `${item.name} をクリップボードにコピーしました。`)
+      } catch (error) {
+        onError(describeError(error))
+      } finally {
+        locked.current = false
+        setBusy(false)
+      }
+      return
+    }
     locked.current = true
     setBusy(true)
     try {
@@ -50,14 +120,24 @@ export function useLaunchItem(api: LauncherApi, { onSuccess, onError }: LaunchCa
   return {
     busy,
     pending,
+    templatePending,
     request(item: Item) {
-      if (!pending) void execute(item, false)
+      if (!pending && !templatePending) void execute(item, false)
+    },
+    requestExpanded(item: Item, values: string[]) {
+      if (!pending && !templatePending) void executeExpanded(item, values)
+    },
+    submitTemplate(values: string[]) {
+      if (templatePending) void executeExpanded(templatePending.item, values)
     },
     confirm() {
       if (pending) void execute(pending, true)
     },
     cancel() {
-      if (!locked.current) setPending(null)
+      if (!locked.current) {
+        setPending(null)
+        setTemplatePending(null)
+      }
     },
   }
 }
@@ -65,14 +145,51 @@ export function useLaunchItem(api: LauncherApi, { onSuccess, onError }: LaunchCa
 export function LaunchConfirmation({ launch }: { launch: ReturnType<typeof useLaunchItem> }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
-  const { pending, busy, cancel, confirm } = launch
+  const { pending, templatePending, busy, cancel, confirm, submitTemplate } = launch
+  const [values, setValues] = useState<string[]>([])
+
+  useEffect(() => {
+    if (templatePending) {
+      setValues(templatePending.placeholders.map(() => ''))
+    }
+  }, [templatePending])
 
   useEffect(() => {
     const dialog = dialogRef.current
-    if (!pending || !dialog) return
+    if ((!pending && !templatePending) || !dialog) return
     dialog.showModal()
     return () => { dialog.close() }
-  }, [pending])
+  }, [pending, templatePending])
+
+  if (templatePending) {
+    const { item, placeholders } = templatePending
+    const preview = expandTemplate(item.target, values, item.kind === 'web' || item.kind === 'uri')
+    return (
+      <dialog ref={dialogRef} className="resident-confirm" aria-labelledby={titleId}
+        onKeyDown={event => event.stopPropagation()}
+        onCancel={(event) => { event.preventDefault(); cancel() }}>
+        <form onSubmit={event => { event.preventDefault(); submitTemplate(values) }}>
+          <h2 id={titleId}>{item.name}</h2>
+          <p>テンプレートの引数を入力してください。</p>
+          {placeholders.map((placeholder, idx) => (
+            <label key={placeholder} className="template-param-field">
+              <span>{placeholder}</span>
+              <input autoFocus={idx === 0} value={values[idx] ?? ''}
+                onChange={e => {
+                  const next = e.target.value
+                  setValues(old => old.map((v, i) => i === idx ? next : v))
+                }} />
+            </label>
+          ))}
+          <code>{preview}</code>
+          <div className="resident-actions">
+            <button type="button" disabled={busy} onClick={cancel}>キャンセル</button>
+            <button type="submit" disabled={busy}>{item.kind === 'snippet' ? 'コピーする' : '起動する'}</button>
+          </div>
+        </form>
+      </dialog>
+    )
+  }
 
   if (!pending) return null
 
@@ -91,4 +208,44 @@ export function LaunchConfirmation({ launch }: { launch: ReturnType<typeof useLa
       </div>
     </dialog>
   )
+}
+
+export interface GroupLaunchReport {
+  succeeded: number
+  failed: { name: string; reason: string }[]
+}
+
+/** Run every entry in a launch group sequentially, waiting delayMs before each step. */
+export async function runLaunchGroup(
+  api: LauncherApi,
+  entries: { itemId: string; delayMs: number }[],
+): Promise<GroupLaunchReport> {
+  let succeeded = 0
+  const failed: { name: string; reason: string }[] = []
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
+    if (i > 0 && entry.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(entry.delayMs, 10000)))
+    }
+    let name = entry.itemId
+    try {
+      const item = await api.getItem(entry.itemId)
+      name = item.name
+      if (item.kind === 'snippet') {
+        await copyToClipboard(item.target)
+        await api.recordItemUsage(item.id).catch(() => undefined)
+        succeeded++
+      } else {
+        const res = await api.launchItem(item.id, true, { target: item.target, kind: item.kind, args: [...item.args] })
+        if (res === 'confirmationRequired') {
+          failed.push({ name, reason: '確認が必要です' })
+        } else {
+          succeeded++
+        }
+      }
+    } catch (error) {
+      failed.push({ name, reason: describeError(error) })
+    }
+  }
+  return { succeeded, failed }
 }

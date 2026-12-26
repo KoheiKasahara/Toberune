@@ -22,20 +22,20 @@ pub async fn list_items(app: AppHandle, query: ListQuery) -> NativeResult<ItemPa
     self::query(app, false, move |s| s.list(&query)).await
 }
 #[tauri::command]
-pub async fn list_folders(app: AppHandle) -> NativeResult<Vec<Folder>> {
-    query(app, false, |s| s.folders()).await
+pub async fn list_folders(app: AppHandle, workspace_id: Option<String>) -> NativeResult<Vec<Folder>> {
+    query(app, false, move |s| s.folders_in_workspace(workspace_id.as_deref())).await
 }
 #[tauri::command]
 pub async fn get_item(app: AppHandle, id: String) -> NativeResult<Item> {
     query(app, false, move |s| s.get_item(&id)).await
 }
 #[tauri::command]
-pub async fn create_item(app: AppHandle, input: ItemInput) -> NativeResult<Item> {
-    query(app, true, move |s| s.create_item(&input)).await
+pub async fn create_item(app: AppHandle, input: ItemInput, workspace_id: Option<String>) -> NativeResult<Item> {
+    query(app, true, move |s| s.create_item_in_workspace(&input, workspace_id.as_deref())).await
 }
 #[tauri::command]
-pub async fn create_items(app: AppHandle, inputs: Vec<ItemInput>) -> NativeResult<Vec<Item>> {
-    query(app, true, move |s| s.create_items(&inputs)).await
+pub async fn create_items(app: AppHandle, inputs: Vec<ItemInput>, workspace_id: Option<String>) -> NativeResult<Vec<Item>> {
+    query(app, true, move |s| s.create_items_in_workspace(&inputs, workspace_id.as_deref())).await
 }
 #[tauri::command]
 pub async fn update_item(app: AppHandle, id: String, input: ItemInput) -> NativeResult<Item> {
@@ -58,6 +58,23 @@ pub async fn delete_items(app: AppHandle, ids: Vec<String>) -> NativeResult<()> 
     query(app, true, move |s| s.delete_items(&ids)).await
 }
 #[tauri::command]
+pub async fn trash_items(app: AppHandle, ids: Vec<String>) -> NativeResult<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
+    query(app, true, move |s| s.trash_items(&ids, now)).await
+}
+#[tauri::command]
+pub async fn restore_items(app: AppHandle, ids: Vec<String>) -> NativeResult<()> {
+    query(app, true, move |s| s.restore_items(&ids)).await
+}
+#[tauri::command]
+pub async fn empty_trash(app: AppHandle, workspace_id: Option<String>) -> NativeResult<usize> {
+    query(app, true, move |s| s.empty_trash(workspace_id.as_deref())).await
+}
+#[tauri::command]
+pub async fn trash_count(app: AppHandle, workspace_id: Option<String>) -> NativeResult<u64> {
+    query(app, false, move |s| s.trash_count(workspace_id.as_deref())).await
+}
+#[tauri::command]
 pub async fn move_items(app: AppHandle, ids: Vec<String>, folder_id: Option<String>, before_id: Option<String>) -> NativeResult<()> {
     query(app, true, move |s| s.move_items(&ids, folder_id.as_deref(), before_id.as_deref())).await
 }
@@ -66,8 +83,8 @@ pub async fn reorder_items(app: AppHandle, ids: Vec<String>, before_id: Option<S
     query(app, true, move |s| s.reorder_items(&ids, before_id.as_deref())).await
 }
 #[tauri::command]
-pub async fn create_folder(app: AppHandle, name: String, parent_id: Option<String>) -> NativeResult<Folder> {
-    query(app, true, move |s| s.create_folder(&name, parent_id.as_deref())).await
+pub async fn create_folder(app: AppHandle, name: String, parent_id: Option<String>, workspace_id: Option<String>) -> NativeResult<Folder> {
+    query(app, true, move |s| s.create_folder_in_workspace(&name, parent_id.as_deref(), workspace_id.as_deref())).await
 }
 #[tauri::command]
 pub async fn rename_folder(app: AppHandle, id: String, name: String) -> NativeResult<Folder> {
@@ -92,6 +109,89 @@ pub async fn move_folder(
 #[tauri::command]
 pub async fn delete_folder(app: AppHandle, id: String) -> NativeResult<()> {
     query(app, true, move |s| s.delete_folder(&id)).await
+}
+
+#[tauri::command]
+pub async fn list_workspaces(app: AppHandle) -> NativeResult<Vec<toberune_storage::Workspace>> {
+    query(app, false, |s| s.list_workspaces()).await
+}
+#[tauri::command]
+pub async fn create_workspace(app: AppHandle, name: String) -> NativeResult<toberune_storage::Workspace> {
+    query(app, true, move |s| s.create_workspace(&name)).await
+}
+#[tauri::command]
+pub async fn rename_workspace(app: AppHandle, id: String, name: String) -> NativeResult<toberune_storage::Workspace> {
+    query(app, true, move |s| s.rename_workspace(&id, &name)).await
+}
+#[tauri::command]
+pub async fn delete_workspace(app: AppHandle, id: String) -> NativeResult<()> {
+    query(app, true, move |s| s.delete_workspace(&id)).await
+}
+#[tauri::command]
+pub async fn list_smart_folders(app: AppHandle, workspace_id: Option<String>) -> NativeResult<Vec<toberune_storage::SmartFolder>> {
+    query(app, false, move |s| s.list_smart_folders(workspace_id.as_deref())).await
+}
+#[tauri::command]
+pub async fn save_smart_folder(
+    app: AppHandle, id: Option<String>, workspace_id: Option<String>, name: String,
+    criteria: toberune_storage::SmartCriteria,
+) -> NativeResult<toberune_storage::SmartFolder> {
+    query(app, true, move |s| s.save_smart_folder(id.as_deref(), workspace_id.as_deref(), &name, &criteria)).await
+}
+#[tauri::command]
+pub async fn delete_smart_folder(app: AppHandle, id: String) -> NativeResult<()> {
+    query(app, true, move |s| s.delete_smart_folder(&id)).await
+}
+#[tauri::command]
+pub async fn list_smart_folder_items(app: AppHandle, id: String, offset: u32, limit: u32) -> NativeResult<ItemPage> {
+    query(app, false, move |s| s.list_smart_folder_items(&id, offset, limit)).await
+}
+#[tauri::command]
+pub async fn list_launch_groups(app: AppHandle, workspace_id: Option<String>) -> NativeResult<Vec<toberune_storage::LaunchGroup>> {
+    query(app, false, move |s| s.list_launch_groups(workspace_id.as_deref())).await
+}
+#[tauri::command]
+pub async fn save_launch_group(
+    app: AppHandle, id: Option<String>, workspace_id: Option<String>, name: String,
+    entries: Vec<toberune_storage::LaunchGroupEntry>,
+) -> NativeResult<toberune_storage::LaunchGroup> {
+    query(app, true, move |s| s.save_launch_group(id.as_deref(), workspace_id.as_deref(), &name, &entries)).await
+}
+#[tauri::command]
+pub async fn delete_launch_group(app: AppHandle, id: String) -> NativeResult<()> {
+    query(app, true, move |s| s.delete_launch_group(&id)).await
+}
+#[tauri::command]
+pub async fn maintenance_report(app: AppHandle, workspace_id: Option<String>) -> NativeResult<toberune_storage::MaintenanceReport> {
+    query(app, false, move |s| s.maintenance_report(workspace_id.as_deref(), |p| std::path::Path::new(p).exists())).await
+}
+#[tauri::command]
+pub async fn replace_path_prefix(
+    app: AppHandle, workspace_id: Option<String>, from_prefix: String, to_prefix: String, dry_run: bool,
+) -> NativeResult<Vec<toberune_storage::PathReplacePreview>> {
+    query(app, !dry_run, move |s| s.replace_path_prefix(workspace_id.as_deref(), &from_prefix, &to_prefix, dry_run)).await
+}
+#[tauri::command]
+pub async fn analytics_summary(app: AppHandle, workspace_id: Option<String>) -> NativeResult<toberune_storage::AnalyticsSummary> {
+    query(app, false, move |s| s.analytics_summary(workspace_id.as_deref())).await
+}
+#[tauri::command]
+pub async fn capture_workspace_snapshot() -> NativeResult<Vec<toberune_storage::SnapshotEntry>> {
+    blocking(|| Ok(toberune_platform::capture_workspace_snapshot())).await
+}
+#[tauri::command]
+pub async fn record_item_usage(app: AppHandle, id: String) -> NativeResult<()> {
+    blocking(move || { record_launch(&app, &id); Ok(()) }).await
+}
+#[tauri::command]
+pub async fn launch_expanded(app: AppHandle, id: String, target: String, kind: ItemKind, args: Vec<String>) -> NativeResult<&'static str> {
+    blocking(move || {
+        let directory = toberune_platform::is_local_directory(&target);
+        let plan = toberune_platform::prepare_launch(&target, kind, &args, directory)?;
+        toberune_platform::launch(&plan)?;
+        record_launch(&app, &id);
+        Ok("opened")
+    }).await
 }
 
 #[tauri::command]
