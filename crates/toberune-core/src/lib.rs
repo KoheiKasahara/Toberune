@@ -42,6 +42,21 @@ impl ItemKind {
             Self::Snippet => "snippet",
         }
     }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "web" => Some(Self::Web),
+            "file" => Some(Self::File),
+            "folder" => Some(Self::Folder),
+            "app" => Some(Self::App),
+            "shortcut" => Some(Self::Shortcut),
+            "script" => Some(Self::Script),
+            "unc" => Some(Self::Unc),
+            "uri" => Some(Self::Uri),
+            "snippet" => Some(Self::Snippet),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -276,14 +291,53 @@ impl std::error::Error for ValidationError {}
 /// The query and the stored fields use the same Unicode width, case and kana rules.
 /// Hiragana folds to katakana, so either spelling finds the other.
 pub fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     text.nfkc().flat_map(char::to_lowercase).map(katakana).collect()
+}
+
+/// Join already-folded field keys into the combined search text without
+/// repeating Unicode normalization.
+pub fn join_search_keys(
+    name_key: &str,
+    target_key: &str,
+    memo_key: &str,
+    tags_key: &str,
+    aliases_key: &str,
+) -> String {
+    let mut len = name_key.len() + 1 + target_key.len() + 1 + memo_key.len();
+    if !tags_key.is_empty() {
+        len += 1 + tags_key.len();
+    }
+    if !aliases_key.is_empty() {
+        len += 1 + aliases_key.len();
+    }
+    let mut out = String::with_capacity(len);
+    out.push_str(name_key);
+    out.push('\u{1f}');
+    out.push_str(target_key);
+    out.push('\u{1f}');
+    out.push_str(memo_key);
+    if !tags_key.is_empty() {
+        out.push('\u{1f}');
+        out.push_str(tags_key);
+    }
+    if !aliases_key.is_empty() {
+        out.push('\u{1f}');
+        out.push_str(aliases_key);
+    }
+    out
 }
 
 /// Every searchable field, folded and joined by the unit separator.
 pub fn search_text(name: &str, target: &str, memo: &str, tags: &[String], aliases: &[String]) -> String {
-    let fields: Vec<&str> = [name, target, memo].into_iter()
-        .chain(tags.iter().map(String::as_str)).chain(aliases.iter().map(String::as_str)).collect();
-    fold(&fields.join("\u{1f}"))
+    let name_key = fold(name);
+    let target_key = fold(target);
+    let memo_key = fold(memo);
+    let tags_key = if tags.is_empty() { String::new() } else { fold(&tags.join("\u{1f}")) };
+    let aliases_key = if aliases.is_empty() { String::new() } else { fold(&aliases.join("\u{1f}")) };
+    join_search_keys(&name_key, &target_key, &memo_key, &tags_key, &aliases_key)
 }
 
 fn katakana(letter: char) -> char {
@@ -365,7 +419,33 @@ mod tests {
         assert_eq!(fold("ぎじろく"), fold("ギジロク"));
         assert_eq!(fold("ｷﾞｼﾞﾛｸ"), "ギジロク");
         assert_eq!(fold("ＧｉｔＨｕｂ"), "github");
+        assert_eq!(fold("GitHub-123"), "github-123");
         assert_eq!(fold("ゝゞー"), "ヽヾー");
         assert_eq!(fold("漢字"), "漢字");
+    }
+
+    #[test]
+    fn item_kind_round_trips_and_search_keys_match() {
+        for kind in [
+            ItemKind::Web, ItemKind::File, ItemKind::Folder, ItemKind::App,
+            ItemKind::Shortcut, ItemKind::Script, ItemKind::Unc, ItemKind::Uri, ItemKind::Snippet,
+        ] {
+            assert_eq!(ItemKind::from_str(kind.as_str()), Some(kind));
+        }
+        assert_eq!(ItemKind::from_str("unknown"), None);
+        let tags = vec!["開発".to_owned(), "API".to_owned()];
+        let aliases = vec!["ぎじろく".to_owned()];
+        let joined = join_search_keys(
+            &fold("設計書"),
+            &fold("https://Example.COM/Doc"),
+            &fold("メモ"),
+            &fold(&tags.join("\u{1f}")),
+            &fold(&aliases.join("\u{1f}")),
+        );
+        assert_eq!(joined, search_text("設計書", "https://Example.COM/Doc", "メモ", &tags, &aliases));
+        assert_eq!(
+            join_search_keys(&fold("A"), &fold("B"), "", "", ""),
+            search_text("A", "B", "", &[], &[]),
+        );
     }
 }

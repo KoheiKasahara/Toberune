@@ -3,7 +3,7 @@ use crate::query::item_by_id;
 use crate::{Item, ItemInput, Result, Store, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashSet;
-use toberune_core::{fold, search_text};
+use toberune_core::fold;
 
 const INSERT: &str = "INSERT INTO items
     (id, folder_id, name, target, kind, memo, tags, aliases, favorite,
@@ -40,14 +40,44 @@ pub(super) fn write_item_in_workspace(
     workspace_id: &str,
 ) -> Result<Item> {
     let input = input.cleaned()?;
+    let tags_json = if input.tags.is_empty() {
+        "[]".to_owned()
+    } else {
+        serde_json::to_string(&input.tags)?
+    };
+    let aliases_json = if input.aliases.is_empty() {
+        "[]".to_owned()
+    } else {
+        serde_json::to_string(&input.aliases)?
+    };
+    let args_json = if input.args.is_empty() {
+        "[]".to_owned()
+    } else {
+        serde_json::to_string(&input.args)?
+    };
+    let name_key = fold(&input.name);
+    let target_key = fold(&input.target);
+    let memo_key = fold(&input.memo);
+    let tags_key = if input.tags.is_empty() {
+        String::new()
+    } else {
+        fold(&input.tags.join("\u{1f}"))
+    };
+    let aliases_key = if input.aliases.is_empty() {
+        String::new()
+    } else {
+        fold(&input.aliases.join("\u{1f}"))
+    };
+    let combined = toberune_core::join_search_keys(&name_key, &target_key, &memo_key, &tags_key, &aliases_key);
+
     let (id, position) = if let Some(existing_id) = id {
         conn.prepare_cached(UPDATE)?.query_row(
             params![
                 existing_id, input.folder_id, input.name, input.target, input.kind.as_str(), input.memo,
-                serde_json::to_string(&input.tags)?, serde_json::to_string(&input.aliases)?,
-                input.favorite, fold(&input.name), fold(&input.target),
-                fold(&input.tags.join("\u{1f}")), input.search_text(), position, input.pinned,
-                serde_json::to_string(&input.args)?, input.aliases_key(),
+                tags_json, aliases_json,
+                input.favorite, name_key, target_key,
+                tags_key, combined, position, input.pinned,
+                args_json, aliases_key,
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?.ok_or(StoreError::ItemNotFound)?
@@ -55,10 +85,10 @@ pub(super) fn write_item_in_workspace(
         conn.prepare_cached(INSERT)?.query_row(
             params![
                 id, input.folder_id, input.name, input.target, input.kind.as_str(), input.memo,
-                serde_json::to_string(&input.tags)?, serde_json::to_string(&input.aliases)?,
-                input.favorite, fold(&input.name), fold(&input.target),
-                fold(&input.tags.join("\u{1f}")), input.search_text(), position, input.pinned,
-                serde_json::to_string(&input.args)?, input.aliases_key(), workspace_id,
+                tags_json, aliases_json,
+                input.favorite, name_key, target_key,
+                tags_key, combined, position, input.pinned,
+                args_json, aliases_key, workspace_id,
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?.ok_or(StoreError::ItemNotFound)?
@@ -80,9 +110,14 @@ pub(crate) fn refresh_search_keys(conn: &Connection) -> Result<()> {
     for (rowid, name, target, memo, tags, aliases) in rows {
         let tags: Vec<String> = serde_json::from_str(&tags)?;
         let aliases: Vec<String> = serde_json::from_str(&aliases)?;
+        let name_key = fold(&name);
+        let target_key = fold(&target);
+        let memo_key = fold(&memo);
+        let tags_key = if tags.is_empty() { String::new() } else { fold(&tags.join("\u{1f}")) };
+        let aliases_key = if aliases.is_empty() { String::new() } else { fold(&aliases.join("\u{1f}")) };
+        let combined = toberune_core::join_search_keys(&name_key, &target_key, &memo_key, &tags_key, &aliases_key);
         update.execute(params![
-            rowid, fold(&name), fold(&target), fold(&tags.join("\u{1f}")), fold(&aliases.join("\u{1f}")),
-            search_text(&name, &target, &memo, &tags, &aliases),
+            rowid, name_key, target_key, tags_key, aliases_key, combined,
         ])?;
     }
     Ok(())
