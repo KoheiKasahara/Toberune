@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { api, inputFromTarget, kindLabels } from './api'
 import type { Folder, Item, ItemInput, ItemKind, LaunchGroup, ListQuery, Settings, SmartFolder, SortKey, Workspace } from './api'
@@ -12,13 +12,17 @@ import { ItemCollection } from './components/ItemCollection'
 import type { CollectionHandle, SelectionAction } from './components/ItemCollection'
 import { Dialog } from './components/Dialog'
 import { MainDraftGuard } from './components/MainDraftGuard'
-import { Editor, FolderDialog, MoveItemsDialog } from './components/Editor'
 import type { FolderTask } from './components/Editor'
-import { LaunchGroupDialog, WorkspaceDialog } from './components/FeatureDialogs'
-import { ContextMenu } from './components/ContextMenu'
 import type { MenuAction } from './components/ContextMenu'
 import { visibleItem, visibleSelection } from './components/selection'
 import { exportFileName, exportMessage } from './components/transfer'
+
+const Editor = lazy(() => import('./components/Editor').then(m => ({ default: m.Editor })))
+const FolderDialog = lazy(() => import('./components/Editor').then(m => ({ default: m.FolderDialog })))
+const MoveItemsDialog = lazy(() => import('./components/Editor').then(m => ({ default: m.MoveItemsDialog })))
+const LaunchGroupDialog = lazy(() => import('./components/FeatureDialogs').then(m => ({ default: m.LaunchGroupDialog })))
+const WorkspaceDialog = lazy(() => import('./components/FeatureDialogs').then(m => ({ default: m.WorkspaceDialog })))
+const ContextMenu = lazy(() => import('./components/ContextMenu').then(m => ({ default: m.ContextMenu })))
 
 type Panel = { type: 'edit'; item?: Item; draft?: Partial<ItemInput> } | { type: 'folder'; task: FolderTask } |
   { type: 'delete' | 'move' | 'purge' | 'group'; ids: string[]; query: ListQuery } |
@@ -206,6 +210,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     }).catch(cause => { if (current) onError(cause) })
     return () => { current = false }
   }, [unfiltered, workspaceId, revision, onError])
+  const [sidebarLoaded, setSidebarLoaded] = useState(false)
   useEffect(() => {
     let current = true
     const wsArg = workspaceId === 'default' ? null : workspaceId
@@ -227,19 +232,24 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
       setSmartFolders(safeSmart)
       setLaunchGroups(safeGroups)
       setTrashCount(safeTrash)
+      setSidebarLoaded(true)
       if (!safeWorkspaces.some(w => w.id === workspaceId)) {
         setWorkspaceId('default')
         setLocation(home)
-      } else if (currentFolder && !safeFolders.some(folder => folder.id === currentFolder)) {
-        setLocation(home)
-        select(new Set())
-      } else if (location.smartFolderId && !safeSmart.some(sf => sf.id === location.smartFolderId)) {
-        setLocation(home)
-        select(new Set())
       }
     }).catch(cause => { if (current) onError(cause) })
     return () => { current = false }
-  }, [revision, workspaceId, currentFolder, location.smartFolderId, onError])
+  }, [revision, workspaceId, onError])
+  useEffect(() => {
+    if (!sidebarLoaded) return
+    if (currentFolder && !folders.some(folder => folder.id === currentFolder)) {
+      setLocation(home)
+      select(new Set())
+    } else if (location.smartFolderId && !smartFolders.some(sf => sf.id === location.smartFolderId)) {
+      setLocation(home)
+      select(new Set())
+    }
+  }, [sidebarLoaded, folders, smartFolders, currentFolder, location.smartFolderId])
 
   function saveSettings(patch: Partial<Settings>) {
     const update = writes.current.then(async () => { onSettings(await api.updateSettings(patch)) })
@@ -596,7 +606,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
             ])}
           </select>
         </div>
-        <ItemCollection key={JSON.stringify([query, location.smartFolderId, settings.view])} ref={collection}
+        <ItemCollection ref={collection}
           query={query} smartFolderId={location.smartFolderId} revision={revision} selection={selection} select={select} settings={settings} onCount={updateCount}
           onSort={applySort} onResize={(key, width) => saveSettings({ columnWidths: { [key]: width } })}
           onLaunch={launch.request} onFavorite={item => { void toggleFavorite(item).catch(onError) }}
@@ -607,28 +617,60 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     </div>
     <footer className="status"><span>{api.mode === 'desktop' ? '● ローカルモード' : '● ブラウザモック'}</span>
       <span>{total} 件登録済み</span></footer>
-    {menu && <ContextMenu x={menu.x} y={menu.y} actions={actions(menu)} close={closeMenu} />}
-    {panel?.type === 'edit' && <Editor item={panel.item} initialDraft={panel.draft} initialFolder={currentFolder} folders={folders} onClose={closePanel}
-      onDelete={item => act('delete', [item.id])}
-      onSave={async input => {
-        if (panel.item) {
-          const prev = panel.item
-          await api.updateItem(prev.id, input)
+    <Suspense fallback={null}>
+      {menu && <ContextMenu x={menu.x} y={menu.y} actions={actions(menu)} close={closeMenu} />}
+      {panel?.type === 'edit' && <Editor item={panel.item} initialDraft={panel.draft} initialFolder={currentFolder} folders={folders} onClose={closePanel}
+        onDelete={item => act('delete', [item.id])}
+        onSave={async input => {
+          if (panel.item) {
+            const prev = panel.item
+            await api.updateItem(prev.id, input)
+            pushUndo({
+              label: 'リンクの編集',
+              undo: async () => { await api.updateItem(prev.id, prev) },
+              redo: async () => { await api.updateItem(prev.id, input) },
+            })
+          } else {
+            const created = await api.createItem(input, wsArg)
+            pushUndo({
+              label: 'リンクの追加',
+              undo: async () => { await api.trashItems([created.id]) },
+              redo: async () => { await api.restoreItems([created.id]) },
+            })
+          }
+          notify('リンクを保存しました。')
+        }} />}
+      {panel?.type === 'move' && <MoveItemsDialog count={panel.ids.length} folders={folders} initial={currentFolder}
+        close={closePanel} save={async folderId => {
+          const ids = await checked(panel.ids, panel.query)
+          if (ids.length !== panel.ids.length) { notify('一覧の内容が変わりました。選択を確認してください。'); return }
+          const beforeFolders = await Promise.all(ids.map(async id => ({ id, folderId: (await api.getItem(id)).folderId })))
+          await api.moveItems(ids, folderId)
           pushUndo({
-            label: 'リンクの編集',
-            undo: async () => { await api.updateItem(prev.id, prev) },
-            redo: async () => { await api.updateItem(prev.id, input) },
+            label: 'フォルダ移動',
+            undo: async () => {
+              for (const entry of beforeFolders) await api.moveItems([entry.id], entry.folderId)
+            },
+            redo: async () => { await api.moveItems(ids, folderId) },
           })
-        } else {
-          const created = await api.createItem(input, wsArg)
-          pushUndo({
-            label: 'リンクの追加',
-            undo: async () => { await api.trashItems([created.id]) },
-            redo: async () => { await api.restoreItems([created.id]) },
-          })
-        }
-        notify('リンクを保存しました。')
-      }} />}
+          select(new Set()); notify(ids.length + ' 件のリンクを移動しました。')
+        }} />}
+      {panel?.type === 'group' && <LaunchGroupDialog itemIds={panel.ids} workspaceId={workspaceId} onClose={closePanel}
+        onSaved={name => notify(`起動グループ「${name}」を作成しました。`)} />}
+      {panel?.type === 'workspaces' && <WorkspaceDialog workspaces={workspaces} currentId={workspaceId}
+        onSelect={id => { setWorkspaceId(id); setLocation(home); select(new Set()) }}
+        onClose={closePanel} onNotify={notify} />}
+      {panel?.type === 'folder' && <FolderDialog task={panel.task} folders={folders} close={closePanel}
+        save={async (name, parent) => {
+          const task = panel.task
+          switch (task.type) {
+            case 'create': await api.createFolder(name, parent, wsArg); break
+            case 'rename': await api.renameFolder(task.folder.id, name); break
+            case 'move': await api.moveFolder(task.folder.id, parent); break
+            case 'delete': await api.deleteFolder(task.folder.id); break
+          }
+        }} />}
+    </Suspense>
     {panel?.type === 'delete' && <Dialog title="リンクを削除" action="削除" onClose={closePanel} onSubmit={async () => {
       const ids = await checked(panel.ids, panel.query)
       if (ids.length !== panel.ids.length) { notify('一覧の内容が変わりました。選択を確認してください。'); return }
@@ -650,36 +692,6 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
       select(new Set())
       notify(removed + ' 件のリンクを完全に削除しました。')
     }}><p>ゴミ箱内のすべてのリンクを完全に削除します。この操作は元に戻せません。</p></Dialog>}
-    {panel?.type === 'move' && <MoveItemsDialog count={panel.ids.length} folders={folders} initial={currentFolder}
-      close={closePanel} save={async folderId => {
-        const ids = await checked(panel.ids, panel.query)
-        if (ids.length !== panel.ids.length) { notify('一覧の内容が変わりました。選択を確認してください。'); return }
-        const beforeFolders = await Promise.all(ids.map(async id => ({ id, folderId: (await api.getItem(id)).folderId })))
-        await api.moveItems(ids, folderId)
-        pushUndo({
-          label: 'フォルダ移動',
-          undo: async () => {
-            for (const entry of beforeFolders) await api.moveItems([entry.id], entry.folderId)
-          },
-          redo: async () => { await api.moveItems(ids, folderId) },
-        })
-        select(new Set()); notify(ids.length + ' 件のリンクを移動しました。')
-      }} />}
-    {panel?.type === 'group' && <LaunchGroupDialog itemIds={panel.ids} workspaceId={workspaceId} onClose={closePanel}
-      onSaved={name => notify(`起動グループ「${name}」を作成しました。`)} />}
-    {panel?.type === 'workspaces' && <WorkspaceDialog workspaces={workspaces} currentId={workspaceId}
-      onSelect={id => { setWorkspaceId(id); setLocation(home); select(new Set()) }}
-      onClose={closePanel} onNotify={notify} />}
-    {panel?.type === 'folder' && <FolderDialog task={panel.task} folders={folders} close={closePanel}
-      save={async (name, parent) => {
-        const task = panel.task
-        switch (task.type) {
-          case 'create': await api.createFolder(name, parent, wsArg); break
-          case 'rename': await api.renameFolder(task.folder.id, name); break
-          case 'move': await api.moveFolder(task.folder.id, parent); break
-          case 'delete': await api.deleteFolder(task.folder.id); break
-        }
-      }} />}
     <MainDraftGuard editing={!!panel && (panel.type === 'edit' || panel.type === 'move' || panel.type === 'group' ||
       (panel.type === 'folder' && panel.task.type !== 'delete'))} onError={onError} />
     <LaunchConfirmation launch={launch} />

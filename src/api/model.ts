@@ -73,6 +73,8 @@ export function inputFromTarget(value: string, folderId: string | null = null, i
 }
 /** Matches the Rust folding: width, case, and hiragana to katakana. */
 export function fold(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  if (/^[\x00-\x7f]*$/u.test(value)) return value.toLowerCase()
   return Array.from(value.normalize('NFKC'), (letter) => {
     const lower = letter.toLowerCase()
     const code = lower.codePointAt(0)!

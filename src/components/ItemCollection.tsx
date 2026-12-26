@@ -84,6 +84,7 @@ export function ItemCollection({ ref, query, smartFolderId, revision, settings, 
   const cursor = useRef<Cursor | null>(null)
   const anchor = useRef<Cursor | null>(null)
   const serial = useRef(0)
+  const scrollFrame = useRef<number | null>(null)
   const [active, setActive] = useState<string>()
   const [scroll, setScroll] = useState(0)
   const [size, setSize] = useState({ width: 800, height: 600 })
@@ -117,9 +118,20 @@ export function ItemCollection({ ref, query, smartFolderId, revision, settings, 
     observer.observe(node)
     return () => observer.disconnect()
   }, [])
+  useLayoutEffect(() => {
+    if (host.current) host.current.scrollTop = 0
+    setScroll(0)
+    serial.current++
+    cursor.current = null
+    anchor.current = null
+    setActive(undefined)
+  }, [query, smartFolderId, cards])
   const loaded = results !== null
   useLayoutEffect(() => { if (loaded) onCount(count) }, [loaded, count, onCount])
-  useEffect(() => () => { serial.current++ }, [])
+  useEffect(() => () => {
+    serial.current++
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current)
+  }, [])
   useLayoutEffect(() => {
     const focused = cursor.current?.id
     if (selection.size && (!focused || selection.has(focused))) return
@@ -335,7 +347,14 @@ export function ItemCollection({ ref, query, smartFolderId, revision, settings, 
   return <div ref={host} className={'listwrap' + (cards ? ' cardwrap' : '')} data-list-surface=""
     role="grid" aria-label={cards ? 'リンクのカード' : 'リンク一覧'} aria-rowcount={count + (cards ? 0 : 1)}
     aria-multiselectable="true" aria-activedescendant={active} tabIndex={0}
-    onScroll={e => setScroll(e.currentTarget.scrollTop)} onKeyDown={e => { void keyAction(e).catch(onError) }}>
+    onScroll={e => {
+      const top = e.currentTarget.scrollTop
+      if (scrollFrame.current !== null) return
+      scrollFrame.current = requestAnimationFrame(() => {
+        scrollFrame.current = null
+        setScroll(host.current?.scrollTop ?? top)
+      })
+    }} onKeyDown={e => { void keyAction(e).catch(onError) }}>
     {cards ? <div className="card-surface" style={{ height: resultStart + groupHeight(count, columns) }}>
       {favoriteCount > 0 && <>
         <h2 className="card-heading">★ お気に入り</h2>

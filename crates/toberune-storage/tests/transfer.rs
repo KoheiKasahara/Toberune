@@ -310,6 +310,9 @@ fn an_older_schema_backup_is_migrated_before_it_replaces_the_data() {
             DROP TABLE launch_groups; DROP TABLE smart_folders; DROP TABLE workspaces;
             DROP INDEX items_recent; DROP INDEX items_frequent;
             DROP INDEX folders_workspace; DROP INDEX items_workspace_active; DROP INDEX items_trash;
+            DROP INDEX items_active_manual; DROP INDEX items_active_relevance;
+            DROP INDEX items_active_favorites; DROP INDEX items_active_pinned;
+            DROP INDEX items_active_recent; DROP INDEX items_active_frequent;
             ALTER TABLE items DROP COLUMN launch_count; ALTER TABLE items DROP COLUMN last_launch;
             ALTER TABLE items DROP COLUMN aliases_key;
             ALTER TABLE items DROP COLUMN workspace_id; ALTER TABLE items DROP COLUMN deleted_at;
