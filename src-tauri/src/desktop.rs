@@ -94,8 +94,13 @@ pub fn run() -> tauri::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             data::list_items,data::list_folders,data::get_item,data::create_item,data::create_items,data::update_item,
-            data::set_pinned,data::set_favorite,data::duplicate_items,data::delete_items,data::move_items,data::reorder_items,
-            data::detect_kind,data::create_folder,data::rename_folder,data::move_folder,data::delete_folder,data::import_paths,data::launch_item,data::item_icon,
+            data::set_pinned,data::set_favorite,data::duplicate_items,data::delete_items,data::trash_items,data::restore_items,data::empty_trash,data::trash_count,
+            data::move_items,data::reorder_items,
+            data::detect_kind,data::create_folder,data::rename_folder,data::move_folder,data::delete_folder,data::import_paths,data::launch_item,data::launch_expanded,data::record_item_usage,data::item_icon,
+            data::list_workspaces,data::create_workspace,data::rename_workspace,data::delete_workspace,
+            data::list_smart_folders,data::save_smart_folder,data::delete_smart_folder,data::list_smart_folder_items,
+            data::list_launch_groups,data::save_launch_group,data::delete_launch_group,
+            data::maintenance_report,data::replace_path_prefix,data::analytics_summary,data::capture_workspace_snapshot,
             data::open_url,data::web_search,data::clear_history,data::history_size,windows::toggle_maximize_main,windows::is_main_maximized,
             transfer::import_bookmarks,transfer::import_data,transfer::export_data,
             transfer::list_backups,transfer::create_backup,transfer::restore_backup,

@@ -115,9 +115,67 @@ function cleanLabels(labels: string[] = []): string[] {
   }
   return result
 }
+export function extractPlaceholders(template: string): string[] {
+  const result: string[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < template.length; i++) {
+    if (template[i] === '{') {
+      if (template[i + 1] === '{') { i++; continue }
+      const end = template.indexOf('}', i + 1)
+      if (end !== -1) {
+        const raw = template.slice(i + 1, end)
+        if (/^[A-Za-z0-9_-]{1,32}$/u.test(raw) && !seen.has(raw)) {
+          seen.add(raw)
+          result.push(raw)
+        }
+        i = end
+      }
+    } else if (template[i] === '}' && template[i + 1] === '}') {
+      i++
+    }
+  }
+  return result
+}
+
+export function hasPlaceholders(template: string): boolean {
+  return extractPlaceholders(template).length > 0
+}
+
+export function expandTemplate(template: string, values: string[], encodeUrl: boolean): string {
+  const placeholders = extractPlaceholders(template)
+  if (!placeholders.length) return template.replaceAll('{{', '{').replaceAll('}}', '}')
+  const single = placeholders.length === 1 ? values.join(' ') : null
+  let out = ''
+  for (let i = 0; i < template.length; i++) {
+    if (template[i] === '{') {
+      if (template[i + 1] === '{') { out += '{'; i++; continue }
+      const end = template.indexOf('}', i + 1)
+      if (end !== -1) {
+        const raw = template.slice(i + 1, end)
+        const idx = placeholders.indexOf(raw)
+        if (idx !== -1) {
+          const val = single !== null ? single : (values[idx] ?? '')
+          out += encodeUrl ? encodeURIComponent(val) : val
+          i = end
+          continue
+        }
+      }
+    } else if (template[i] === '}' && template[i + 1] === '}') {
+      out += '}'
+      i++
+      continue
+    }
+    out += template[i]
+  }
+  return out
+}
+
 export function cleanInput(input: ItemInput): Required<ItemInput> {
   const target = input.target.trim()
-  if (!target || /\p{Cc}/u.test(target)) throw new Error('対象を入力してください。制御文字は使用できません。')
+  const invalidTarget = input.kind === 'snippet'
+    ? !target || target.includes('\0')
+    : !target || /\p{Cc}/u.test(target)
+  if (invalidTarget) throw new Error('対象を入力してください。制御文字は使用できません。')
   const memo = input.memo ?? ''
   if (memo.includes('\0')) throw new Error('メモに NUL 文字は使用できません。')
   const args = input.args ?? []
@@ -179,10 +237,16 @@ export function queryItems(items: Item[], query: ListQuery = {}, usage: Map<stri
   }
   const terms = fold(query.text ?? '').split(/\s+/u).filter(Boolean)
   const matches = items.filter((item) => {
-    if (query.scope === 'folder' && item.folderId !== (query.folderId ?? null)) return false
-    if (query.scope === 'favorites' && !item.favorite) return false
-    if (query.scope === 'pinned' && !item.pinned) return false
-    if ((query.scope === 'recent' || query.scope === 'frequent') && !usage.has(item.id)) return false
+    const isTrashed = item.deletedAt != null
+    if (query.scope === 'trash') {
+      if (!isTrashed) return false
+    } else {
+      if (isTrashed) return false
+      if (query.scope === 'folder' && item.folderId !== (query.folderId ?? null)) return false
+      if (query.scope === 'favorites' && !item.favorite) return false
+      if (query.scope === 'pinned' && !item.pinned) return false
+      if ((query.scope === 'recent' || query.scope === 'frequent') && !usage.has(item.id)) return false
+    }
     if (query.kind && item.kind !== query.kind) return false
     if (!terms.length) return true
     const searchable = fold([item.name, item.target, item.memo, ...item.tags, ...item.aliases].join('\u001f'))

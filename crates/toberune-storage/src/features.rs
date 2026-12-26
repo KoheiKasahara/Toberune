@@ -1,0 +1,545 @@
+//! Workspaces, smart folders, launch groups, trash, maintenance, and analytics.
+
+use crate::items::check_ids;
+use crate::query::{read_item, COLUMNS};
+use crate::{Result, Store, StoreError};
+use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
+use std::collections::{BTreeMap, HashMap};
+use toberune_core::{
+    clean_name, fold, search_text, AnalyticsSummary, DuplicateGroup, Item, ItemKind, ItemPage,
+    KindCount, LaunchGroup, LaunchGroupEntry, MaintenanceReport, PathReplacePreview, RankedItem,
+    SmartCriteria, SmartFolder, Workspace,
+};
+
+pub const DEFAULT_WORKSPACE_ID: &str = "default";
+
+fn read_workspace(row: &Row<'_>) -> rusqlite::Result<Workspace> {
+    Ok(Workspace {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        position: row.get(2)?,
+    })
+}
+
+fn read_smart_folder(row: &Row<'_>) -> rusqlite::Result<SmartFolder> {
+    let raw: String = row.get(2)?;
+    let criteria: SmartCriteria = serde_json::from_str(&raw).unwrap_or_default();
+    Ok(SmartFolder {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        criteria,
+        position: row.get(3)?,
+    })
+}
+
+fn read_launch_group(row: &Row<'_>) -> rusqlite::Result<LaunchGroup> {
+    let raw: String = row.get(2)?;
+    let entries: Vec<LaunchGroupEntry> = serde_json::from_str(&raw).unwrap_or_default();
+    Ok(LaunchGroup {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        entries,
+        position: row.get(3)?,
+    })
+}
+
+fn is_local_kind(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::File
+            | ItemKind::Folder
+            | ItemKind::App
+            | ItemKind::Shortcut
+            | ItemKind::Script
+            | ItemKind::Unc
+    )
+}
+
+impl Store {
+    // --- Trash ---
+
+    pub fn trash_items(&mut self, ids: &[String], deleted_at: i64) -> Result<()> {
+        check_ids(ids)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut stmt = tx.prepare_cached("UPDATE items SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL")?;
+            for id in ids {
+                if stmt.execute(params![deleted_at, id])? == 0 {
+                    return Err(StoreError::ItemNotFound);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn restore_items(&mut self, ids: &[String]) -> Result<()> {
+        check_ids(ids)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut stmt = tx.prepare_cached("UPDATE items SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL")?;
+            for id in ids {
+                if stmt.execute([id])? == 0 {
+                    return Err(StoreError::ItemNotFound);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn empty_trash(&mut self, workspace_id: Option<&str>) -> Result<usize> {
+        let ws = workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID);
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = tx.execute(
+            "DELETE FROM items WHERE workspace_id = ?1 AND deleted_at IS NOT NULL",
+            [ws],
+        )?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    pub fn trash_count(&self, workspace_id: Option<&str>) -> Result<u64> {
+        let ws = workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID);
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE workspace_id = ?1 AND deleted_at IS NOT NULL",
+            [ws],
+            |r| r.get(0),
+        )?)
+    }
+
+    // --- Workspaces ---
+
+    pub fn list_workspaces(&self) -> Result<Vec<Workspace>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, name, position FROM workspaces ORDER BY position ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], read_workspace)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn create_workspace(&mut self, name: &str) -> Result<Workspace> {
+        let name = clean_name(name)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ws = tx.query_row(
+            "INSERT INTO workspaces(name, position)
+             VALUES (?1, (SELECT COALESCE(MAX(position), -1) + 1 FROM workspaces))
+             RETURNING id, name, position",
+            [name],
+            read_workspace,
+        )?;
+        tx.commit()?;
+        Ok(ws)
+    }
+
+    pub fn rename_workspace(&mut self, id: &str, name: &str) -> Result<Workspace> {
+        let name = clean_name(name)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ws = tx
+            .query_row(
+                "UPDATE workspaces SET name = ?1 WHERE id = ?2 RETURNING id, name, position",
+                params![name, id],
+                read_workspace,
+            )
+            .optional()?
+            .ok_or(StoreError::Invalid("ワークスペースが見つかりません。"))?;
+        tx.commit()?;
+        Ok(ws)
+    }
+
+    pub fn delete_workspace(&mut self, id: &str) -> Result<()> {
+        if id == DEFAULT_WORKSPACE_ID {
+            return Err(StoreError::Invalid("既定のワークスペースは削除できません。"));
+        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM items WHERE workspace_id = ?1", [id])?;
+        tx.execute("UPDATE folders SET parent_id = NULL WHERE workspace_id = ?1", [id])?;
+        tx.execute("DELETE FROM folders WHERE workspace_id = ?1", [id])?;
+        let deleted = tx.execute("DELETE FROM workspaces WHERE id = ?1", [id])?;
+        if deleted == 0 {
+            return Err(StoreError::Invalid("ワークスペースが見つかりません。"));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // --- Smart Folders ---
+
+    pub fn list_smart_folders(&self, workspace_id: Option<&str>) -> Result<Vec<SmartFolder>> {
+        let ws = workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, name, criteria, position FROM smart_folders WHERE workspace_id = ?1 ORDER BY position ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([ws], read_smart_folder)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_smart_folder(
+        &mut self,
+        id: Option<&str>,
+        workspace_id: Option<&str>,
+        name: &str,
+        criteria: &SmartCriteria,
+    ) -> Result<SmartFolder> {
+        let name = clean_name(name)?;
+        let ws = workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID);
+        let json = serde_json::to_string(criteria)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let folder = if let Some(existing_id) = id {
+            tx.query_row(
+                "UPDATE smart_folders SET name = ?1, criteria = ?2 WHERE id = ?3 RETURNING id, name, criteria, position",
+                params![name, json, existing_id],
+                read_smart_folder,
+            )
+            .optional()?
+            .ok_or(StoreError::FolderNotFound)?
+        } else {
+            tx.query_row(
+                "INSERT INTO smart_folders(workspace_id, name, criteria, position)
+                 VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(position), -1) + 1 FROM smart_folders WHERE workspace_id = ?1))
+                 RETURNING id, name, criteria, position",
+                params![ws, name, json],
+                read_smart_folder,
+            )?
+        };
+        tx.commit()?;
+        Ok(folder)
+    }
+
+    pub fn delete_smart_folder(&mut self, id: &str) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute("DELETE FROM smart_folders WHERE id = ?1", [id])? == 0 {
+            return Err(StoreError::FolderNotFound);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_smart_folder_items(&self, id: &str, offset: u32, limit: u32) -> Result<ItemPage> {
+        let (ws, raw_criteria): (String, String) = self
+            .conn
+            .query_row(
+                "SELECT workspace_id, criteria FROM smart_folders WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::FolderNotFound)?;
+        let criteria: SmartCriteria = serde_json::from_str(&raw_criteria)?;
+
+        let sql = format!(
+            "SELECT {COLUMNS}, launch_count FROM items WHERE workspace_id = ?1 AND deleted_at IS NULL ORDER BY position ASC, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let tag_key = criteria.tag.as_deref().map(fold).filter(|s| !s.is_empty());
+        let text_terms: Vec<String> = fold(&criteria.text)
+            .split_whitespace()
+            .map(ToOwned::to_owned)
+            .collect();
+
+        let mut matched = Vec::new();
+        let rows = stmt.query_map([ws], |row| {
+            let item = read_item(row)?;
+            let count: u64 = row.get(13)?;
+            Ok((item, count))
+        })?;
+        for entry in rows {
+            let (item, count) = entry?;
+            if let Some(kind) = criteria.kind {
+                if item.input.kind != kind {
+                    continue;
+                }
+            }
+            if criteria.favorite_only && !item.input.favorite {
+                continue;
+            }
+            if criteria.pinned_only && !item.input.pinned {
+                continue;
+            }
+            if criteria.unlaunched_only && count > 0 {
+                continue;
+            }
+            if let Some(min) = criteria.min_launches {
+                if count < min {
+                    continue;
+                }
+            }
+            if let Some(ref tk) = tag_key {
+                if !item.input.tags.iter().any(|t| fold(t) == *tk) {
+                    continue;
+                }
+            }
+            if !text_terms.is_empty() {
+                let hay = item.input.search_text();
+                if !text_terms.iter().all(|term| hay.contains(term)) {
+                    continue;
+                }
+            }
+            matched.push(item);
+        }
+        let total = matched.len() as u64;
+        let items = matched
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
+        Ok(ItemPage { items, total })
+    }
+
+    // --- Launch Groups ---
+
+    pub fn list_launch_groups(&self, workspace_id: Option<&str>) -> Result<Vec<LaunchGroup>> {
+        let ws = workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, name, entries, position FROM launch_groups WHERE workspace_id = ?1 ORDER BY position ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([ws], read_launch_group)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_launch_group(
+        &mut self,
+        id: Option<&str>,
+        workspace_id: Option<&str>,
+        name: &str,
+        entries: &[LaunchGroupEntry],
+    ) -> Result<LaunchGroup> {
+        let name = clean_name(name)?;
+        if entries.is_empty() {
+            return Err(StoreError::Invalid("起動グループには1件以上の項目を指定してください。"));
+        }
+        let ws = workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID);
+        let json = serde_json::to_string(entries)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let group = if let Some(existing_id) = id {
+            tx.query_row(
+                "UPDATE launch_groups SET name = ?1, entries = ?2 WHERE id = ?3 RETURNING id, name, entries, position",
+                params![name, json, existing_id],
+                read_launch_group,
+            )
+            .optional()?
+            .ok_or(StoreError::ItemNotFound)?
+        } else {
+            tx.query_row(
+                "INSERT INTO launch_groups(workspace_id, name, entries, position)
+                 VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(position), -1) + 1 FROM launch_groups WHERE workspace_id = ?1))
+                 RETURNING id, name, entries, position",
+                params![ws, name, json],
+                read_launch_group,
+            )?
+        };
+        tx.commit()?;
+        Ok(group)
+    }
+
+    pub fn delete_launch_group(&mut self, id: &str) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute("DELETE FROM launch_groups WHERE id = ?1", [id])? == 0 {
+            return Err(StoreError::ItemNotFound);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // --- Maintenance (F13) ---
+
+    pub fn maintenance_report(
+        &self,
+        workspace_id: Option<&str>,
+        path_exists: impl Fn(&str) -> bool,
+    ) -> Result<MaintenanceReport> {
+        let ws = workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID);
+        let sql = format!(
+            "SELECT {COLUMNS} FROM items WHERE workspace_id = ?1 AND deleted_at IS NULL ORDER BY position ASC, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let items: Vec<Item> = stmt
+            .query_map([ws], read_item)?
+            .collect::<rusqlite::Result<_>>()?;
+
+        let mut missing_items = Vec::new();
+        let mut checked_local_count = 0usize;
+        let mut by_target: BTreeMap<String, Vec<Item>> = BTreeMap::new();
+
+        for item in items {
+            if is_local_kind(item.input.kind) && !toberune_core::has_placeholders(&item.input.target) {
+                checked_local_count += 1;
+                if !path_exists(&item.input.target) {
+                    missing_items.push(item.clone());
+                }
+            }
+            by_target
+                .entry(item.input.target.clone())
+                .or_default()
+                .push(item);
+        }
+
+        let duplicate_groups = by_target
+            .into_iter()
+            .filter(|(_, group)| group.len() > 1)
+            .map(|(target, items)| DuplicateGroup { target, items })
+            .collect();
+
+        Ok(MaintenanceReport {
+            missing_items,
+            duplicate_groups,
+            checked_local_count,
+        })
+    }
+
+    pub fn replace_path_prefix(
+        &mut self,
+        workspace_id: Option<&str>,
+        from_prefix: &str,
+        to_prefix: &str,
+        dry_run: bool,
+    ) -> Result<Vec<PathReplacePreview>> {
+        if from_prefix.is_empty() {
+            return Err(StoreError::Invalid("置換元のパスを入力してください。"));
+        }
+        if to_prefix.chars().any(char::is_control) {
+            return Err(StoreError::Invalid("置換後のパスに制御文字は使用できません。"));
+        }
+        let ws = workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID);
+        let from_lower = from_prefix.to_ascii_lowercase();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sql = format!(
+            "SELECT {COLUMNS} FROM items WHERE workspace_id = ?1 AND deleted_at IS NULL ORDER BY position ASC, id ASC"
+        );
+        let items: Vec<Item> = {
+            let mut stmt = tx.prepare(&sql)?;
+            let mapped = stmt.query_map([ws], read_item)?;
+            mapped.collect::<rusqlite::Result<_>>()?
+        };
+
+        let mut previews = Vec::new();
+        for item in items {
+            let target = &item.input.target;
+            if target.len() >= from_prefix.len()
+                && target.is_char_boundary(from_prefix.len())
+                && target[..from_prefix.len()].to_ascii_lowercase() == from_lower
+            {
+                let after = format!("{to_prefix}{}", &target[from_prefix.len()..]);
+                if !dry_run {
+                    let st = search_text(
+                        &item.input.name,
+                        &after,
+                        &item.input.memo,
+                        &item.input.tags,
+                        &item.input.aliases,
+                    );
+                    tx.execute(
+                        "UPDATE items SET target = ?1, target_key = ?2, search_text = ?3 WHERE id = ?4",
+                        params![after, fold(&after), st, item.id],
+                    )?;
+                }
+                previews.push(PathReplacePreview {
+                    item_id: item.id,
+                    name: item.input.name,
+                    before: item.input.target,
+                    after,
+                });
+            }
+        }
+        if !dry_run {
+            tx.commit()?;
+        }
+        Ok(previews)
+    }
+
+    // --- Analytics ---
+
+    pub fn analytics_summary(&self, workspace_id: Option<&str>) -> Result<AnalyticsSummary> {
+        let ws = workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID);
+        let total_items: u64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE workspace_id = ?1 AND deleted_at IS NULL",
+            [ws],
+            |r| r.get(0),
+        )?;
+        let unlaunched_count: u64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE workspace_id = ?1 AND deleted_at IS NULL AND launch_count = 0",
+            [ws],
+            |r| r.get(0),
+        )?;
+        let total_launches: u64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM launch_history h JOIN items i ON i.item_rowid = h.item_rowid
+             WHERE i.workspace_id = ?1 AND i.deleted_at IS NULL",
+            [ws],
+            |r| r.get(0),
+        )?;
+
+        let mut by_kind_map: HashMap<String, u64> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT kind, COUNT(*) FROM items WHERE workspace_id = ?1 AND deleted_at IS NULL GROUP BY kind",
+            )?;
+            let rows = stmt.query_map([ws], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)))?;
+            for row in rows {
+                let (k, c) = row?;
+                by_kind_map.insert(k, c);
+            }
+        }
+        let all_kinds = [
+            ItemKind::Web,
+            ItemKind::File,
+            ItemKind::Folder,
+            ItemKind::App,
+            ItemKind::Shortcut,
+            ItemKind::Script,
+            ItemKind::Unc,
+            ItemKind::Uri,
+            ItemKind::Snippet,
+        ];
+        let by_kind = all_kinds
+            .into_iter()
+            .filter_map(|kind| {
+                let count = *by_kind_map.get(kind.as_str()).unwrap_or(&0);
+                (count > 0).then_some(KindCount { kind, count })
+            })
+            .collect();
+
+        let top_items = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, name, kind, launch_count, COALESCE(last_launch, 0)
+                 FROM items WHERE workspace_id = ?1 AND deleted_at IS NULL AND launch_count > 0
+                 ORDER BY launch_count DESC, last_launch DESC, position ASC LIMIT 10",
+            )?;
+            let rows = stmt.query_map([ws], |r| {
+                let kind_val = serde_json::Value::String(r.get(2)?);
+                let kind: ItemKind = serde_json::from_value(kind_val).unwrap_or(ItemKind::File);
+                Ok(RankedItem {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind,
+                    count: r.get(3)?,
+                    last_launched_at: r.get(4)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut by_hour = vec![0u64; 24];
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT h.launched_at FROM launch_history h JOIN items i ON i.item_rowid = h.item_rowid
+                 WHERE i.workspace_id = ?1 AND i.deleted_at IS NULL",
+            )?;
+            let rows = stmt.query_map([ws], |r| r.get::<_, i64>(0))?;
+            for row in rows {
+                let ms = row?;
+                let secs = ms.div_euclid(1000);
+                let hour = (secs.div_euclid(3600)).rem_euclid(24) as usize;
+                by_hour[hour] += 1;
+            }
+        }
+
+        Ok(AnalyticsSummary {
+            total_items,
+            total_launches,
+            unlaunched_count,
+            by_kind,
+            top_items,
+            by_hour,
+        })
+    }
+}

@@ -1,11 +1,12 @@
 export const kindLabels = {
   web: 'Web', file: 'ファイル', folder: 'フォルダ', app: 'アプリ',
   shortcut: 'ショートカット', script: 'スクリプト', unc: '共有', uri: 'URI',
+  snippet: 'スニペット',
 } as const
 
 export type ItemKind = keyof typeof kindLabels
 /** Recent and frequent list only launched items, each in its own order. */
-export type Scope = 'all' | 'folder' | 'favorites' | 'pinned' | 'recent' | 'frequent'
+export type Scope = 'all' | 'folder' | 'favorites' | 'pinned' | 'recent' | 'frequent' | 'trash'
 /** Recent and frequent put launched items first and are always newest or most first. */
 export type SortKey = 'manual' | 'name' | 'kind' | 'target' | 'tags' | 'recent' | 'frequent'
 /** Relevance ranks name and alias matches for quick search. It is never a saved list order. */
@@ -39,9 +40,80 @@ export interface ItemInput {
 export interface Item extends Required<ItemInput> {
   id: string
   position: number
+  deletedAt?: number | null
+}
+export interface Workspace {
+  id: string
+  name: string
+  position: number
+}
+export interface SmartCriteria {
+  text?: string
+  kind?: ItemKind | null
+  tag?: string | null
+  favoriteOnly?: boolean
+  pinnedOnly?: boolean
+  unlaunchedOnly?: boolean
+  minLaunches?: number | null
+}
+export interface SmartFolder {
+  id: string
+  name: string
+  criteria: SmartCriteria
+  position: number
+}
+export interface LaunchGroupEntry {
+  itemId: string
+  delayMs: number
+}
+export interface LaunchGroup {
+  id: string
+  name: string
+  entries: LaunchGroupEntry[]
+  position: number
+}
+export interface DuplicateGroup {
+  target: string
+  items: Item[]
+}
+export interface MaintenanceReport {
+  missingItems: Item[]
+  duplicateGroups: DuplicateGroup[]
+  checkedLocalCount: number
+}
+export interface PathReplacePreview {
+  itemId: string
+  name: string
+  before: string
+  after: string
+}
+export interface KindCount {
+  kind: ItemKind
+  count: number
+}
+export interface RankedItem {
+  id: string
+  name: string
+  kind: ItemKind
+  count: number
+  lastLaunchedAt: number
+}
+export interface AnalyticsSummary {
+  totalItems: number
+  totalLaunches: number
+  unlaunchedCount: number
+  byKind: KindCount[]
+  topItems: RankedItem[]
+  byHour: number[]
+}
+export interface SnapshotEntry {
+  name: string
+  target: string
+  kind: ItemKind
 }
 export type LaunchTarget = Pick<Item, 'target' | 'kind' | 'args'>
 export interface ListQuery {
+  workspaceId?: string | null
   scope?: Scope
   folderId?: string | null
   text?: string
@@ -99,22 +171,43 @@ export const defaultSettings: Readonly<Settings> = {
 export interface LauncherApi {
   readonly mode: RuntimeMode
   list(query?: ListQuery): Promise<ItemPage>
-  folders(): Promise<Folder[]>
+  folders(workspaceId?: string | null): Promise<Folder[]>
   getItem(id: string): Promise<Item>
-  createItem(input: ItemInput): Promise<Item>
-  createItems(inputs: ItemInput[]): Promise<Item[]>
+  createItem(input: ItemInput, workspaceId?: string | null): Promise<Item>
+  createItems(inputs: ItemInput[], workspaceId?: string | null): Promise<Item[]>
   updateItem(id: string, input: ItemInput): Promise<Item>
   setFavorite(id: string, favorite: boolean): Promise<Item>
   setPinned(id: string, pinned: boolean): Promise<Item>
   duplicateItems(ids: string[]): Promise<Item[]>
   deleteItems(ids: string[]): Promise<void>
+  trashItems(ids: string[]): Promise<void>
+  restoreItems(ids: string[]): Promise<void>
+  emptyTrash(workspaceId?: string | null): Promise<number>
+  trashCount(workspaceId?: string | null): Promise<number>
   moveItems(ids: string[], folderId: string | null, beforeId?: string | null): Promise<void>
   reorderItems(ids: string[], beforeId?: string | null): Promise<void>
-  createFolder(name: string, parentId?: string | null): Promise<Folder>
+  createFolder(name: string, parentId?: string | null, workspaceId?: string | null): Promise<Folder>
   renameFolder(id: string, name: string): Promise<Folder>
   moveFolder(id: string, parentId: string | null, beforeId?: string | null): Promise<void>
   deleteFolder(id: string): Promise<void>
+  listWorkspaces(): Promise<Workspace[]>
+  createWorkspace(name: string): Promise<Workspace>
+  renameWorkspace(id: string, name: string): Promise<Workspace>
+  deleteWorkspace(id: string): Promise<void>
+  listSmartFolders(workspaceId?: string | null): Promise<SmartFolder[]>
+  saveSmartFolder(id: string | null, name: string, criteria: SmartCriteria, workspaceId?: string | null): Promise<SmartFolder>
+  deleteSmartFolder(id: string): Promise<void>
+  listSmartFolderItems(id: string, offset?: number, limit?: number): Promise<ItemPage>
+  listLaunchGroups(workspaceId?: string | null): Promise<LaunchGroup[]>
+  saveLaunchGroup(id: string | null, name: string, entries: LaunchGroupEntry[], workspaceId?: string | null): Promise<LaunchGroup>
+  deleteLaunchGroup(id: string): Promise<void>
+  maintenanceReport(workspaceId?: string | null): Promise<MaintenanceReport>
+  replacePathPrefix(fromPrefix: string, toPrefix: string, dryRun: boolean, workspaceId?: string | null): Promise<PathReplacePreview[]>
+  analyticsSummary(workspaceId?: string | null): Promise<AnalyticsSummary>
+  captureWorkspaceSnapshot(): Promise<SnapshotEntry[]>
   launchItem(id: string, confirmed?: boolean, expected?: LaunchTarget): Promise<LaunchResult>
+  launchExpanded(id: string, target: string, kind: ItemKind, args?: string[]): Promise<LaunchResult>
+  recordItemUsage(id: string): Promise<void>
   /** Opens an unregistered HTTP(S) URL typed into quick search. */
   openUrl(url: string): Promise<LaunchResult>
   /** Searches the text with the configured search engine in the default browser. */

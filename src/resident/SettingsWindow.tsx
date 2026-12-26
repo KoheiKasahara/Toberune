@@ -3,6 +3,7 @@ import type { FormEvent, KeyboardEvent } from 'react'
 import { api, searchEngineLabels } from '../api'
 import type { SearchEngine, Settings } from '../api'
 import { DataSettings } from './DataSettings'
+import { ToolsSettings } from './ToolsSettings'
 import { acceleratorFromEvent } from './hotkey'
 import { describeError } from './launch'
 import { showNotice } from './navigation'
@@ -187,14 +188,18 @@ export function SettingsWindow({ settings, onSaved, onClose }: Props) {
           <div className="resident-shortcuts">
             <span>通常画面で検索</span><kbd>Ctrl + F</kbd>
             <span>リンクを追加</span><kbd>Ctrl + N</kbd>
+            <span>クリップボードから登録</span><kbd>Ctrl + Shift + V</kbd>
+            <span>元に戻す / やり直す</span><kbd>Ctrl + Z / Y</kbd>
             <span>選択したリンクを編集</span><kbd>F2</kbd>
             <span>高速検索の候補を選択</span><kbd>↑ / ↓</kbd>
             <span>選択したリンク・URL を開く</span><kbd>Enter</kbd>
             <span>入力した語を Web で検索</span><kbd>Ctrl + Enter</kbd>
+            <span>高速検索でコマンド実行</span><kbd>&gt; コマンド名</kbd>
             <span>高速検索を閉じる</span><kbd>Esc / ホットキー</kbd>
           </div>
         </fieldset>
         <DataSettings disabled={busy} />
+        <ToolsSettings disabled={busy} />
         {api.mode === 'mock' && <p className="resident-mock-note">ホットキーはこのページ内で有効です。Windows の常駐操作はブラウザ上で再現します。</p>}
         {error && <p role="alert" className="resident-error">{error}</p>}
         <div className="resident-actions">

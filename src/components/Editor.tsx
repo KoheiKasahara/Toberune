@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { api, kindLabels, supportsLaunchArgs } from '../api'
+import { api, inputFromTarget, kindLabels, supportsLaunchArgs } from '../api'
 import type { Folder, Item, ItemInput, ItemKind } from '../api'
 import { Dialog } from './Dialog'
 import { folderEntries } from './folders'
 
 type EditorProps = {
   item?: Item
+  initialDraft?: Partial<ItemInput>
   initialFolder: string | null
   folders: Folder[]
   onClose(): void
@@ -41,17 +42,32 @@ function labels(value: string) {
   return result.filter(Boolean)
 }
 
-export function Editor({ item, initialFolder, folders, onClose, onSave, onDelete }: EditorProps) {
-  const [name, setName] = useState(item?.name ?? '')
-  const [target, setTarget] = useState(item?.target ?? '')
-  const [kind, setKind] = useState<ItemKind | ''>(item?.kind ?? '')
+export function Editor({ item, initialDraft, initialFolder, folders, onClose, onSave, onDelete }: EditorProps) {
+  const [name, setName] = useState(item?.name ?? initialDraft?.name ?? '')
+  const [target, setTarget] = useState(item?.target ?? initialDraft?.target ?? '')
+  const [kind, setKind] = useState<ItemKind | ''>(item?.kind ?? initialDraft?.kind ?? '')
   const [folder, setFolder] = useState(item ? item.folderId ?? '' : initialFolder ?? '')
-  const [tags, setTags] = useState(formatLabels(item?.tags))
-  const [aliases, setAliases] = useState(formatLabels(item?.aliases))
-  const [memo, setMemo] = useState(item?.memo ?? '')
-  const [args, setArgs] = useState<string[]>(item?.args ?? [])
-  const [favorite, setFavorite] = useState(item?.favorite ?? false)
-  const [pinned, setPinned] = useState(item?.pinned ?? false)
+  const [tags, setTags] = useState(formatLabels(item?.tags ?? initialDraft?.tags))
+  const [aliases, setAliases] = useState(formatLabels(item?.aliases ?? initialDraft?.aliases))
+  const [memo, setMemo] = useState(item?.memo ?? initialDraft?.memo ?? '')
+  const [args, setArgs] = useState<string[]>(item?.args ?? initialDraft?.args ?? [])
+  const [favorite, setFavorite] = useState(item?.favorite ?? initialDraft?.favorite ?? false)
+  const [pinned, setPinned] = useState(item?.pinned ?? initialDraft?.pinned ?? false)
+
+  async function fillFromClipboard() {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) return
+    try {
+      const clip = (await navigator.clipboard.readText()).trim()
+      if (!clip) return
+      const draft = inputFromTarget(clip, folder || null)
+      setTarget(draft.target)
+      if (!name.trim()) setName(draft.name)
+      if (!kind) setKind(draft.kind)
+    } catch {
+      // Clipboard read may be denied by the browser.
+    }
+  }
+
   return <Dialog title={item ? 'リンクを編集' : 'リンクを登録'} onClose={onClose}
     onSubmit={async () => {
       const resolvedKind = kind || await api.detectKind(target)
@@ -61,10 +77,20 @@ export function Editor({ item, initialFolder, folders, onClose, onSave, onDelete
       await onSave({ name, target, kind: resolvedKind, folderId: folder || null,
         tags: labels(tags), aliases: labels(aliases), memo, args, favorite, pinned })
     }}
-    extra={item && onDelete && <button type="button" onClick={() => onDelete(item)}>削除</button>}>
+    extra={item && onDelete
+      ? <button type="button" onClick={() => onDelete(item)}>削除</button>
+      : !item
+        ? <button type="button" onClick={() => void fillFromClipboard()}>クリップボードから入力</button>
+        : undefined}>
     <label>表示名<input autoFocus required value={name} onChange={e => setName(e.target.value)} /></label>
-    <label>URL / ファイルパス<input required value={target} onChange={e => setTarget(e.target.value)}
-      spellCheck={false} autoComplete="off" /></label>
+    {kind === 'snippet' ? (
+      <div className="text-field"><label htmlFor="editor-snippet">コピーするテキスト（{'{1}'} 等で引数可）</label>
+        <textarea id="editor-snippet" required rows={3} value={target} onChange={e => setTarget(e.target.value)} spellCheck={false} />
+      </div>
+    ) : (
+      <label>URL / ファイルパス<input required value={target} onChange={e => setTarget(e.target.value)}
+        spellCheck={false} autoComplete="off" /></label>
+    )}
     <div className="field-pair"><label>種別<select value={kind} onChange={e => setKind(e.target.value as ItemKind | '')}>
       <option value="">自動判定</option>
       {Object.entries(kindLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}

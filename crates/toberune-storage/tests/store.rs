@@ -48,7 +48,7 @@ fn migrates_on_first_open_and_data_survives_reopen() {
     assert_eq!(store.list(&find("example")).unwrap().total, 0);
     drop(store);
     let conn = Connection::open(path).unwrap();
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 5);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 6);
     assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
 }
 
@@ -396,7 +396,7 @@ fn version_three_databases_refold_kana_and_fill_alias_keys() {
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     ).unwrap();
     assert_eq!(keys, ("ギジロク".into(), "トベルネ".into(), 1));
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 5);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 6);
 }
 
 fn names(db: &Store, query: ListQuery) -> Vec<String> {
@@ -503,7 +503,7 @@ fn version_four_databases_gain_an_empty_history_that_survives_reopen() {
     assert_eq!(db.list(&recent).unwrap().items[0].id, "kept");
     drop(db);
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 5);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 6);
     assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
     let stored: (i64, i64, i64) = conn.query_row(
         "SELECT launched_at, launch_count, last_launch FROM launch_history JOIN items USING (item_rowid)",

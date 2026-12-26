@@ -78,6 +78,9 @@ pub fn validate_drop_batch(targets: &[String]) -> Result<(), String> {
 /// Recompute the disposition from the target. Editable metadata can increase
 /// the confirmation level but cannot turn an executable into an ordinary URL.
 pub fn prepare_launch(target: &str, declared: ItemKind, args: &[String], directory: bool) -> Result<LaunchTarget, String> {
+    if declared == ItemKind::Snippet {
+        return Err("スニペットはクリップボードにコピーして使用します。".into());
+    }
     let target = target.trim();
     if target.is_empty() || target.chars().any(char::is_control) || args.iter().any(|s| s.contains('\0')) {
         return Err("対象または引数が正しくありません。".into());
@@ -113,6 +116,65 @@ pub fn prepare_launch(target: &str, declared: ItemKind, args: &[String], directo
     };
     Ok(LaunchTarget { target: resolved, args: args.to_vec(), executable, confirmation_required: confirm ||
         matches!(declared, ItemKind::App | ItemKind::Script | ItemKind::Shortcut | ItemKind::Uri | ItemKind::Unc) })
+}
+
+/// Capture currently open Explorer folders and top-level application executables.
+/// Implemented on Windows; returns an empty list on non-Windows hosts.
+#[cfg(not(windows))]
+pub fn capture_workspace_snapshot() -> Vec<toberune_core::SnapshotEntry> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+pub fn capture_workspace_snapshot() -> Vec<toberune_core::SnapshotEntry> {
+    use std::collections::HashSet;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = r#"
+try {
+  $shell = New-Object -ComObject Shell.Application
+  foreach ($w in $shell.Windows()) {
+    $path = $w.Document.Folder.Self.Path
+    if ($path -and (Test-Path -LiteralPath $path)) {
+      $leaf = Split-Path -Leaf $path
+      if (-not $leaf) { $leaf = $path }
+      Write-Output ("folder`t" + ($leaf -replace "[\r\n\t]", " ") + "`t" + ($path -replace "[\r\n\t]", " "))
+    }
+  }
+} catch {}
+Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path } | ForEach-Object {
+  Write-Output ("app`t" + ($_.ProcessName -replace "[\r\n\t]", " ") + "`t" + ($_.Path -replace "[\r\n\t]", " "))
+}
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let Ok(output) = output else { return Vec::new() };
+    if !output.status.success() { return Vec::new(); }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(kind_str), Some(name), Some(target)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let target = target.trim();
+        let name = name.trim();
+        if target.is_empty() || name.is_empty() || !seen.insert(target.to_ascii_lowercase()) {
+            continue;
+        }
+        let kind = if kind_str == "folder" { ItemKind::Folder } else { ItemKind::App };
+        result.push(toberune_core::SnapshotEntry {
+            name: name.to_owned(),
+            target: target.to_owned(),
+            kind,
+        });
+    }
+    result
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use rusqlite::{params_from_iter, Connection, OptionalExtension, Row};
 use serde_json::from_str;
 use toberune_core::fold;
 
-pub(super) const COLUMNS: &str = "id, folder_id, name, target, kind, memo, tags, aliases, favorite, position, pinned, args";
+pub(super) const COLUMNS: &str = "id, folder_id, name, target, kind, memo, tags, aliases, favorite, position, pinned, args, deleted_at";
 /// The final tie-breakers of the usage and relevance orders.
 const MANUAL: &str = "position ASC, id ASC";
 
@@ -29,6 +29,7 @@ pub(super) fn read_item(row: &Row<'_>) -> rusqlite::Result<Item> {
             args: from_str(&row.get::<_, String>(11)?).map_err(|e| decode_error(11, e))?,
         },
         position: row.get(9)?,
+        deleted_at: row.get(12)?,
     })
 }
 
@@ -49,17 +50,28 @@ impl Store {
     pub fn list(&self, query: &ListQuery) -> Result<ItemPage> {
         let mut predicates = Vec::new();
         let mut values: Vec<Value> = Vec::new();
+        if let Some(ws) = &query.workspace_id {
+            predicates.push("workspace_id = ?");
+            values.push(ws.clone().into());
+        }
         match query.scope {
-            Scope::All => {}
-            Scope::Folder => {
-                predicates.push("folder_id IS ?");
-                values.push(query.folder_id.clone().into());
+            Scope::Trash => predicates.push("deleted_at IS NOT NULL"),
+            _ => {
+                predicates.push("deleted_at IS NULL");
+                match query.scope {
+                    Scope::All => {}
+                    Scope::Folder => {
+                        predicates.push("folder_id IS ?");
+                        values.push(query.folder_id.clone().into());
+                    }
+                    Scope::Favorites => predicates.push("favorite = 1"),
+                    Scope::Pinned => predicates.push("pinned = 1"),
+                    // Each condition leads the index of the view's order.
+                    Scope::Recent => predicates.push("last_launch IS NOT NULL"),
+                    Scope::Frequent => predicates.push("launch_count > 0"),
+                    Scope::Trash => unreachable!(),
+                }
             }
-            Scope::Favorites => predicates.push("favorite = 1"),
-            Scope::Pinned => predicates.push("pinned = 1"),
-            // Each condition leads the index of the view's order.
-            Scope::Recent => predicates.push("last_launch IS NOT NULL"),
-            Scope::Frequent => predicates.push("launch_count > 0"),
         }
         if let Some(kind) = query.kind {
             predicates.push("kind = ?");
@@ -81,9 +93,7 @@ impl Store {
         let mut page_source = "items";
         if !indexed_terms.is_empty() {
             page_source = "item_search JOIN items ON items.item_rowid = item_search.rowid";
-            // When only the text constrains the query the postings already
-            // contain the exact count. No launcher rows need to be fetched.
-            count_source = if predicates.is_empty() { "item_search" } else { page_source };
+            count_source = page_source;
             predicates.push("item_search MATCH ?");
             values.push(indexed_terms.join(" AND ").into());
         }
