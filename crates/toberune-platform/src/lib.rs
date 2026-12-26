@@ -133,20 +133,20 @@ pub fn capture_workspace_snapshot() -> Vec<toberune_core::SnapshotEntry> {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let script = r#"
-$out = @()
 try {
   $shell = New-Object -ComObject Shell.Application
   foreach ($w in $shell.Windows()) {
     $path = $w.Document.Folder.Self.Path
     if ($path -and (Test-Path -LiteralPath $path)) {
-      $out += [PSCustomObject]@{ name = (Split-Path -Leaf $path); target = $path; kind = 'folder' }
+      $leaf = Split-Path -Leaf $path
+      if (-not $leaf) { $leaf = $path }
+      Write-Output ("folder`t" + ($leaf -replace "[\r\n\t]", " ") + "`t" + ($path -replace "[\r\n\t]", " "))
     }
   }
 } catch {}
 Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path } | ForEach-Object {
-  $out += [PSCustomObject]@{ name = $_.ProcessName; target = $_.Path; kind = 'app' }
+  Write-Output ("app`t" + ($_.ProcessName -replace "[\r\n\t]", " ") + "`t" + ($_.Path -replace "[\r\n\t]", " "))
 }
-$out | ConvertTo-Json -Compress
 "#;
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
@@ -155,17 +155,26 @@ $out | ConvertTo-Json -Compress
     let Ok(output) = output else { return Vec::new() };
     if !output.status.success() { return Vec::new(); }
     let text = String::from_utf8_lossy(&output.stdout);
-    let trimmed = text.trim();
-    if trimmed.is_empty() { return Vec::new(); }
-    let raw: Vec<toberune_core::SnapshotEntry> = if trimmed.starts_with('[') {
-        serde_json::from_str(trimmed).unwrap_or_default()
-    } else {
-        serde_json::from_str::<toberune_core::SnapshotEntry>(trimmed).into_iter().collect()
-    };
     let mut seen = HashSet::new();
-    raw.into_iter()
-        .filter(|entry| !entry.target.trim().is_empty() && seen.insert(entry.target.to_ascii_lowercase()))
-        .collect()
+    let mut result = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(kind_str), Some(name), Some(target)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let target = target.trim();
+        let name = name.trim();
+        if target.is_empty() || name.is_empty() || !seen.insert(target.to_ascii_lowercase()) {
+            continue;
+        }
+        let kind = if kind_str == "folder" { ItemKind::Folder } else { ItemKind::App };
+        result.push(toberune_core::SnapshotEntry {
+            name: name.to_owned(),
+            target: target.to_owned(),
+            kind,
+        });
+    }
+    result
 }
 
 #[cfg(test)]
