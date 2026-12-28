@@ -211,6 +211,14 @@ impl Store {
                 }
             }
         }
+        if let Some(tag) = &query.tag {
+            base_predicates.push("instr(char(31) || items.tags_key || char(31), char(31) || ? || char(31)) > 0");
+            base_values.push(fold(tag).into());
+        }
+        if let Some(target) = &query.exact_target {
+            base_predicates.push("items.target = ?");
+            base_values.push(target.clone().into());
+        }
         if let Some(kind) = query.kind {
             base_predicates.push("kind = ?");
             base_values.push(kind.as_str().to_owned().into());
@@ -275,7 +283,7 @@ impl Store {
             && short_terms.is_empty()
             && query.workspace_id.is_none()
             && query.scope == Scope::All
-            && query.kind.is_none();
+            && query.kind.is_none() && query.tag.is_none() && query.exact_target.is_none();
         let fts_only_count = pure_all_active_fts
             && !tx
                 .prepare_cached("SELECT EXISTS(SELECT 1 FROM items WHERE deleted_at IS NOT NULL)")?

@@ -4,12 +4,15 @@ import type {
   AnalyticsSummary, ItemKind, LaunchGroup, MaintenanceReport, PathReplacePreview,
   SmartCriteria, SmartFolder, SnapshotEntry,
 } from '../api'
-import { describeError, runLaunchGroup } from './launch'
+import { describeError, launchWithRetry } from './launch'
 import { showNotice } from './navigation'
 
 export function ToolsSettings({ disabled }: { disabled?: boolean }) {
   const [smartFolders, setSmartFolders] = useState<SmartFolder[]>([])
   const [groups, setGroups] = useState<LaunchGroup[]>([])
+  const [editing, setEditing] = useState<string | null>(null)
+  const [pinned, setPinned] = useState(false)
+  const [minimum, setMinimum] = useState('')
   const [sfName, setSfName] = useState('')
   const [sfText, setSfText] = useState('')
   const [sfTag, setSfTag] = useState('')
@@ -29,6 +32,19 @@ export function ToolsSettings({ disabled }: { disabled?: boolean }) {
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  function loadFolder(folder?: SmartFolder) {
+    const c = folder?.criteria
+    setEditing(folder?.id ?? null)
+    setSfName(folder?.name ?? '')
+    setSfText(c?.text ?? '')
+    setSfKind(c?.kind ?? '')
+    setSfTag(c?.tag ?? '')
+    setSfFavorite(!!c?.favoriteOnly)
+    setSfUnlaunched(!!c?.unlaunchedOnly)
+    setPinned(!!c?.pinnedOnly)
+    setMinimum(c?.minLaunches?.toString() ?? '')
+  }
 
   async function refreshLists() {
     const [sfs, lgs] = await Promise.all([api.listSmartFolders(), api.listLaunchGroups()])
@@ -70,27 +86,35 @@ export function ToolsSettings({ disabled }: { disabled?: boolean }) {
       <div className="tools-checks">
         <label><input type="checkbox" checked={sfFavorite} onChange={e => setSfFavorite(e.target.checked)} />お気に入りのみ</label>
         <label><input type="checkbox" checked={sfUnlaunched} onChange={e => setSfUnlaunched(e.target.checked)} />未起動のみ</label>
-        <button type="button" disabled={!sfName.trim()} onClick={() => void runTask(async () => {
+        <label><input type="checkbox" checked={pinned} onChange={e => setPinned(e.target.checked)} />ピン留めのみ</label>
+        <label>最低起動回数 <input type="number" min={0} max={1000000} disabled={sfUnlaunched}
+          value={sfUnlaunched ? '' : minimum} onChange={e => setMinimum(e.target.value)} /></label>
+        <button type="button" disabled={!sfName.trim() || (!sfUnlaunched && (!Number.isInteger(+minimum) || +minimum < 0 || +minimum > 1000000))} onClick={() => void runTask(async () => {
           const criteria: SmartCriteria = {
             text: sfText.trim() || undefined,
             tag: sfTag.trim() || null,
             kind: sfKind || null,
+            pinnedOnly: pinned,
+            minLaunches: sfUnlaunched || !minimum ? null : Number(minimum),
             favoriteOnly: sfFavorite,
             unlaunchedOnly: sfUnlaunched,
           }
-          const created = await api.saveSmartFolder(null, sfName, criteria)
-          setSfName(''); setSfText(''); setSfTag(''); setSfKind(''); setSfFavorite(false); setSfUnlaunched(false)
+          const created = await api.saveSmartFolder(editing, sfName, criteria)
+          loadFolder()
           await refreshLists()
-          showNotice(`スマートフォルダ「${created.name}」を作成しました。`)
-        })}>スマートフォルダを追加</button>
+          showNotice(`スマートフォルダ「${created.name}」を保存しました。`)
+        })}>{editing ? '条件を更新' : 'スマートフォルダを追加'}</button>
+        {editing && <button type="button" onClick={() => loadFolder()}>編集を中止</button>}
       </div>
       {smartFolders.length > 0 && (
         <ul className="tools-list">
           {smartFolders.map(sf => (
             <li key={sf.id}>
               <span>◈ {sf.name}</span>
+              <button type="button" onClick={() => loadFolder(sf)}>条件を編集</button>
               <button type="button" onClick={() => void runTask(async () => {
                 await api.deleteSmartFolder(sf.id)
+                if (editing === sf.id) loadFolder()
                 await refreshLists()
                 showNotice(`「${sf.name}」を削除しました。`)
               })}>削除</button>
@@ -105,7 +129,7 @@ export function ToolsSettings({ disabled }: { disabled?: boolean }) {
               <span>▶ {group.name}（{group.entries.length} 件）</span>
               <div className="resident-inline-actions">
                 <button type="button" onClick={() => void runTask(async () => {
-                  const res = await runLaunchGroup(api, group.entries)
+                  const res = await launchWithRetry(api, group.entries)
                   showNotice(`${group.name}: ${res.succeeded} 件を実行${res.failed.length ? `（失敗 ${res.failed.length} 件）` : ''}`, res.failed.length > 0)
                 })}>実行</button>
                 <button type="button" onClick={() => void runTask(async () => {

@@ -249,6 +249,8 @@ export function queryItems(items: Item[], query: ListQuery = {}, usage: Map<stri
       if (query.scope === 'pinned' && !item.pinned) return false
       if ((query.scope === 'recent' || query.scope === 'frequent') && !usage.has(item.id)) return false
     }
+    if (query.tag && !item.tags.some(tag => fold(tag) === fold(query.tag!))) return false
+    if (query.exactTarget !== undefined && item.target !== query.exactTarget) return false
     if (query.kind && item.kind !== query.kind) return false
     if (!terms.length) return true
     const searchable = fold([item.name, item.target, item.memo, ...item.tags, ...item.aliases].join('\u001f'))

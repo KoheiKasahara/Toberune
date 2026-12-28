@@ -1,10 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { api, expandTemplate, fold, hasPlaceholders, inputFromTarget, kindLabels, searchEngineLabels, webUrlFromInput } from '../api'
+import { api, expandTemplate, fold, hasPlaceholders, kindLabels, searchEngineLabels, webUrlFromInput } from '../api'
 import type { Item, LaunchGroup, SearchEngine, Workspace } from '../api'
+import { registerClipboard } from '../api/clipboard'
+import { calculate, engineUrl, searchFilter } from './shortcuts'
+import { copyToClipboard } from './launch'
 import { ItemIcon } from '../components/ItemIcon'
 import { useItemPage } from './items'
-import { describeError, LaunchConfirmation, runLaunchGroup, useLaunchItem } from './launch'
+import { describeError, LaunchConfirmation, launchWithRetry, useLaunchItem } from './launch'
 import { closeResidentWindow, showNotice, showResidentWindow } from './navigation'
 
 const pageSize = 7
@@ -30,13 +33,25 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
   const input = useRef<HTMLInputElement>(null)
   const listId = useId()
   const text = query.trim()
-  const commandMode = text.startsWith('>')
+  const groupMode = text.startsWith('!')
+  const mathMode = text.startsWith('=')
+  const commandMode = text.startsWith('>') || groupMode || mathMode
   const commandQuery = commandMode ? fold(text.slice(1).trim()) : ''
-  const url = commandMode ? null : webUrlFromInput(text)
-  const webEnabled = !commandMode && searchEngine !== 'none' && text !== ''
-
-  const { page, error, retry } = useItemPage('all', commandMode ? '' : query,
-    Math.floor(Math.max(picked ?? 0, 0) / pageSize) * pageSize, pageSize, revision, !commandMode, 'relevance')
+  const filter = searchFilter(text)
+  const filtered = !!(filter.kind || filter.tag)
+  const [resolvedText, setResolvedText] = useState('')
+  const shortcut = resolvedText === text ? engineUrl(text) : null
+  const waitingForAlias = resolvedText !== text && !!engineUrl(text)
+  const url = commandMode ? null : shortcut ?? webUrlFromInput(text)
+  const webEnabled = !commandMode && !filtered && searchEngine !== 'none' && text !== ''
+  const matchingGroups = useMemo(() => {
+    if (commandMode || filtered || !text) return []
+    const q = fold(text)
+    return groups.filter(group => fold(group.name).includes(q))
+  }, [commandMode, filtered, groups, text])
+  const offset = Math.floor(Math.max((picked ?? 0) - matchingGroups.length, 0) / pageSize) * pageSize
+  const { page, error, retry } = useItemPage('all', filter.text, offset, pageSize, revision,
+    !commandMode && !waitingForAlias, 'relevance', filter.kind, filter.tag)
 
   useEffect(() => {
     let live = true
@@ -50,7 +65,7 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
 
   // Detect dynamic template invocation: "<alias or name> <arg1> [arg2...]"
   useEffect(() => {
-    if (commandMode || !text.includes(' ')) {
+    if (commandMode || filtered || !/\s/u.test(text)) {
       setTemplateCandidate(null)
       return
     }
@@ -65,19 +80,22 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
     const headFold = fold(head)
     void api.list({ scope: 'all', text: head, sort: 'relevance', limit: 20 }).then((res) => {
       if (!live) return
+      setResolvedText(text)
       const hit = res.items.find((item) =>
         hasPlaceholders(item.target) &&
         (fold(item.name) === headFold || item.aliases.some((alias) => fold(alias) === headFold)),
-      ) ?? res.items.find((item) => hasPlaceholders(item.target))
+      )
       if (!hit) {
         setTemplateCandidate(null)
         return
       }
       const expanded = expandTemplate(hit.target, args, hit.kind === 'web' || hit.kind === 'uri')
       setTemplateCandidate({ item: hit, args, expanded })
-    }).catch(() => { if (live) setTemplateCandidate(null) })
+    }).catch(() => {
+      if (live) { setTemplateCandidate(null); setResolvedText(text) }
+    })
     return () => { live = false }
-  }, [commandMode, text, revision])
+  }, [commandMode, filtered, text, revision])
 
   const commands = useMemo<QuickCommand[]>(() => {
     const base: QuickCommand[] = [
@@ -116,8 +134,8 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
           }
           const clip = (await navigator.clipboard.readText()).trim()
           if (!clip) throw new Error('クリップボードが空です。')
-          const created = await api.createItem(inputFromTarget(clip, null))
-          showNotice(`「${created.name}」を登録しました。`)
+          const { message } = await registerClipboard(api, clip, null, null)
+          showNotice(message)
           await closeResidentWindow('quick')
         },
       },
@@ -150,7 +168,7 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
         hint: `${group.entries.length} 件`,
         keywords: `group 起動グループ ${group.name}`,
         async run() {
-          const report = await runLaunchGroup(api, group.entries)
+          const report = await launchWithRetry(api, group.entries)
           const suffix = report.failed.length ? `（失敗 ${report.failed.length} 件）` : ''
           showNotice(`${group.name}: ${report.succeeded} 件を実行しました${suffix}`, report.failed.length > 0)
           await closeResidentWindow('quick')
@@ -177,20 +195,20 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
 
   const filteredCommands = useMemo(() => {
     if (!commandMode) return []
+    if (mathMode) {
+      const value = calculate(commandQuery)
+      if (value === null) return []
+      return [{ id: 'math', label: String(value), hint: 'Enter でコピー', keywords: '',
+        async run() { await copyToClipboard(String(value)); await closeResidentWindow('quick') } }]
+    }
+    if (groupMode) return commands.filter(cmd => cmd.id.startsWith('group-') && fold(cmd.label).includes(commandQuery))
     if (!commandQuery) return commands
     const terms = commandQuery.split(/\s+/u).filter(Boolean)
     return commands.filter((cmd) => {
       const hay = fold(`${cmd.label} ${cmd.hint} ${cmd.keywords}`)
       return terms.every((term) => hay.includes(term))
     })
-  }, [commandMode, commandQuery, commands])
-
-  const matchingGroups = useMemo(() => {
-    if (commandMode || !groups.length) return []
-    if (!text) return []
-    const q = fold(text)
-    return groups.filter((group) => fold(group.name).includes(q))
-  }, [commandMode, groups, text])
+  }, [commandMode, commandQuery, commands, groupMode, mathMode])
 
   const special = commandMode
     ? null
@@ -206,7 +224,6 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
   const first = special ? SPECIAL : 0
   const last = Math.max(total - 1, first)
   const selected = Math.max(first, Math.min(last, picked ?? first))
-  const offset = commandMode ? 0 : Math.floor(Math.max(selected - matchingGroups.length, 0) / pageSize) * pageSize
   const current = !commandMode && selected >= matchingGroups.length ? page?.items[selected - matchingGroups.length - offset] : undefined
 
   const launch = useLaunchItem(api, {
@@ -259,7 +276,7 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
     if (opening || launch.pending) return
     setOpening(true)
     try {
-      const report = await runLaunchGroup(api, group.entries)
+      const report = await launchWithRetry(api, group.entries)
       const suffix = report.failed.length ? `（失敗 ${report.failed.length} 件）` : ''
       showNotice(`${group.name}: ${report.succeeded} 件を実行しました${suffix}`, report.failed.length > 0)
       await closeResidentWindow('quick')
@@ -294,6 +311,12 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
 
   function navigate(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || launch.pending || opening) return
+    if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'v') {
+      event.preventDefault()
+      const add = commands.find(cmd => cmd.id === 'add-clipboard')
+      if (add && !event.repeat) void runCommand(add)
+      return
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       setPicked(Math.max(first, Math.min(last, selected + (event.key === 'ArrowDown' ? 1 : -1))))
@@ -328,7 +351,7 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
           aria-controls={listId} aria-expanded={true}
           aria-activedescendant={current || (selected === SPECIAL && special) || commandMode ? `${listId}-${selected}` : undefined}
           placeholder="リンクを検索、または URL を入力..." value={query} autoComplete="off" spellCheck={false}
-          onChange={event => { setQuery(event.target.value); setPicked(null) }} onKeyDown={navigate} />
+          onChange={event => { setQuery(event.target.value); setTemplateCandidate(null); setResolvedText(''); setPicked(null) }} onKeyDown={navigate} />
       </div>
       <div role="listbox" id={listId} aria-label="検索候補" className="resident-results" aria-busy={!commandMode && !page && !error}>
         {commandMode && filteredCommands.map((cmd, index) => (
@@ -349,7 +372,7 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
             <span className="resident-item-target">{templateCandidate.expanded}</span>
             <span className="resident-kind">{templateCandidate.item.kind === 'snippet' ? 'コピー' : '展開'}</span>
           </> : special === 'url' ? <>
-            <span className="resident-item-name">URL を開く</span>
+            <span className="resident-item-name">{shortcut ? 'サイト内検索' : 'URL を開く'}</span>
             <span className="resident-item-target">{url}</span>
           </> : <>
             <span className="resident-item-name">「{text}」を Web で検索</span>

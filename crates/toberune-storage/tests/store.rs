@@ -511,3 +511,21 @@ fn version_four_databases_gain_an_empty_history_that_survives_reopen() {
     ).unwrap();
     assert_eq!(stored, (1_700_000_000_000, 1, 1));
 }
+
+#[test]
+fn tag_and_exact_target_apply_to_counts_and_ranked_results() {
+    let mut store = Store::in_memory().unwrap();
+    let mut first = draft("shared-one", None);
+    first.tags = vec!["仕事用".into(), "カナ".into()];
+    store.create_item(&first).unwrap();
+    store.create_item(&draft("shared-two", None)).unwrap();
+    let mut q = ListQuery { tag: Some("かな".into()), sort: SortKey::Relevance, ..find("shared") };
+    assert_eq!(store.list(&q).unwrap().items[0].input, first);
+    q.limit = 0;
+    assert_eq!(store.list(&q).unwrap().total, 1);
+    q.tag = Some("仕事".into());
+    assert_eq!(store.list(&q).unwrap().total, 0);
+    q.tag = None;
+    q.exact_target = Some(first.target);
+    assert_eq!(store.list(&q).unwrap().total, 1);
+}

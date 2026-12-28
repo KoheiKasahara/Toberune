@@ -80,6 +80,7 @@ export function createDesktopApi(): LauncherApi {
     listLaunchGroups: (workspaceId = null) => command('list_launch_groups', { workspaceId }),
     saveLaunchGroup: (id, name, entries, workspaceId = null) => command('save_launch_group', { id, name, entries, workspaceId }),
     deleteLaunchGroup: (id) => command('delete_launch_group', { id }),
+    checkWebLink: (id, expected) => command('check_web_link', { id, expected }),
     maintenanceReport: (workspaceId = null) => command('maintenance_report', { workspaceId }),
     replacePathPrefix: (fromPrefix, toPrefix, dryRun, workspaceId = null) =>
       command('replace_path_prefix', { workspaceId, fromPrefix, toPrefix, dryRun }),

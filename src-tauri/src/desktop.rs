@@ -100,7 +100,7 @@ pub fn run() -> tauri::Result<()> {
             data::list_workspaces,data::create_workspace,data::rename_workspace,data::delete_workspace,
             data::list_smart_folders,data::save_smart_folder,data::delete_smart_folder,data::list_smart_folder_items,
             data::list_launch_groups,data::save_launch_group,data::delete_launch_group,
-            data::maintenance_report,data::replace_path_prefix,data::analytics_summary,data::capture_workspace_snapshot,
+            data::check_web_link,data::maintenance_report,data::replace_path_prefix,data::analytics_summary,data::capture_workspace_snapshot,
             data::open_url,data::web_search,data::clear_history,data::history_size,windows::toggle_maximize_main,windows::is_main_maximized,
             transfer::import_bookmarks,transfer::import_data,transfer::export_data,
             transfer::list_backups,transfer::create_backup,transfer::restore_backup,

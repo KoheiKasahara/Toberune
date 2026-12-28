@@ -161,6 +161,27 @@ pub async fn save_launch_group(
 pub async fn delete_launch_group(app: AppHandle, id: String) -> NativeResult<()> {
     query(app, true, move |s| s.delete_launch_group(&id)).await
 }
+/// Only probe a registered address that the user has just reviewed. Release the DB
+/// lock before network I/O and never forward the request to a redirect target.
+#[tauri::command]
+pub async fn check_web_link(app: AppHandle, id: String, expected: String) -> NativeResult<u16> {
+    let item = query(app, false, move |s| s.get_item(&id)).await?;
+    if item.deleted_at.is_some() || item.input.kind != ItemKind::Web || item.input.target != expected
+        || toberune_core::has_placeholders(&expected) {
+        return Err("対象が変更されたか、確認できないリンクです。".into());
+    }
+    let url = reqwest::Url::parse(&expected).map_err(|_| "無効なURLです。")?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return Err("認証情報を含まない HTTP(S) のみ確認できます。".into());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build().map_err(|_| "通信を初期化できません。")?;
+    let response = client.head(url).send().await.map_err(|_| "接続できず判定できませんでした。")?;
+    Ok(response.status().as_u16())
+}
+
 #[tauri::command]
 pub async fn maintenance_report(app: AppHandle, workspace_id: Option<String>) -> NativeResult<toberune_storage::MaintenanceReport> {
     query(app, false, move |s| s.maintenance_report(workspace_id.as_deref(), |p| std::path::Path::new(p).exists())).await
@@ -252,7 +273,11 @@ pub async fn launch_item(app: AppHandle, window: WebviewWindow, id: String, conf
     let label = window.label().to_owned();
     blocking(move || {
         let state = app.state::<AppState>();
-        let input = locked(&state.store)?.get_item(&id).map_err(failure)?.input;
+        let item = locked(&state.store)?.get_item(&id).map_err(failure)?;
+        let input = item.input;
+        if item.deleted_at.is_some() || expected.as_ref().is_some_and(|shown| !shown.matches(&input)) {
+            return Err("起動対象が変更されています。内容を再確認してください。".into());
+        }
         let directory = toberune_platform::is_local_directory(&input.target);
         let plan = toberune_platform::prepare_launch(&input.target, input.kind, &input.args, directory)?;
         // The plan passed to the operating system is built from exactly the
