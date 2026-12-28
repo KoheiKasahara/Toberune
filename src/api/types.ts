@@ -203,6 +203,7 @@ export interface LauncherApi {
   listLaunchGroups(workspaceId?: string | null): Promise<LaunchGroup[]>
   saveLaunchGroup(id: string | null, name: string, entries: LaunchGroupEntry[], workspaceId?: string | null): Promise<LaunchGroup>
   deleteLaunchGroup(id: string): Promise<void>
+  appRunning(id: string): Promise<boolean>
   checkWebLink(id: string, expected: string): Promise<number | null>
   maintenanceReport(workspaceId?: string | null): Promise<MaintenanceReport>
   replacePathPrefix(fromPrefix: string, toPrefix: string, dryRun: boolean, workspaceId?: string | null): Promise<PathReplacePreview[]>

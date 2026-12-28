@@ -134,3 +134,20 @@ it('retries only failed launches, always starting unconfirmed', async () => {
     ])
   } finally { vi.unstubAllGlobals() }
 })
+
+it('skips an already visible application and respects explicit cancellations', async () => {
+  const api = createMockApi(memoryStorage())
+  const app = await api.createItem({ name: 'Example', kind: 'app', target: 'C:\\Test\\example.exe' })
+  const entries = [{ itemId: app.id, delayMs: 0 }]
+  vi.spyOn(api, 'appRunning').mockResolvedValueOnce(true)
+  const launch = vi.spyOn(api, 'launchItem')
+  expect((await launchWithRetry(api, entries)).skipped).toBe(1)
+  expect(launch).not.toHaveBeenCalled()
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal('window', { confirm })
+  try {
+    expect((await launchWithRetry(api, entries)).failed).toHaveLength(1)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(launch).toHaveBeenCalledTimes(1)
+  } finally { vi.unstubAllGlobals() }
+})

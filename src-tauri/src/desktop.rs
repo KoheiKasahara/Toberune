@@ -21,6 +21,7 @@ pub struct AppState {
     pub update_gate: Mutex<()>,
     pub window_gate: Mutex<()>,
     pub hidden_main_since: Mutex<Option<std::time::Instant>>,
+    pub quick_running: AtomicBool,
     pub main_editing: AtomicBool,
     pub main_maximized: AtomicBool,
     pub notice: Mutex<Option<String>>,
@@ -42,7 +43,7 @@ fn setup(app: &AppHandle) -> Result<(),Box<dyn std::error::Error>> {
     let (tx,rx) = mpsc::channel();
     app.manage(AppState {
         store:Mutex::new(store),prefs:Mutex::new(prefs.clone()),shortcut:Mutex::default(),
-        update_gate:Mutex::default(),window_gate:Mutex::default(),main_editing:AtomicBool::new(false),
+        update_gate:Mutex::default(),window_gate:Mutex::default(),quick_running:AtomicBool::new(false),main_editing:AtomicBool::new(false),
         main_maximized:AtomicBool::new(false),notice:Mutex::default(),
         hidden_main_since:Mutex::default(), confirmations:Mutex::default(),icons:Mutex::default(),icon_worker:tokio::sync::Semaphore::new(1),geometry_events:tx,
     });
@@ -100,12 +101,12 @@ pub fn run() -> tauri::Result<()> {
             data::list_workspaces,data::create_workspace,data::rename_workspace,data::delete_workspace,
             data::list_smart_folders,data::save_smart_folder,data::delete_smart_folder,data::list_smart_folder_items,
             data::list_launch_groups,data::save_launch_group,data::delete_launch_group,
-            data::check_web_link,data::maintenance_report,data::replace_path_prefix,data::analytics_summary,data::capture_workspace_snapshot,
+            data::app_running,data::check_web_link,data::maintenance_report,data::replace_path_prefix,data::analytics_summary,data::capture_workspace_snapshot,
             data::open_url,data::web_search,data::clear_history,data::history_size,windows::toggle_maximize_main,windows::is_main_maximized,
             transfer::import_bookmarks,transfer::import_data,transfer::export_data,
             transfer::list_backups,transfer::create_backup,transfer::restore_backup,
             settings::get_settings,settings::update_settings,settings::get_startup_notice,windows::show_window,windows::hide_window,
-            windows::set_main_idle,windows::set_float_expanded,windows::start_float_drag,windows::set_main_editing,windows::minimize_main,windows::exit_app,
+            windows::set_quick_running,windows::set_main_idle,windows::set_float_expanded,windows::start_float_drag,windows::set_main_editing,windows::minimize_main,windows::exit_app,
         ])
         .build(tauri::generate_context!())?;
     app.run(|_,event| {

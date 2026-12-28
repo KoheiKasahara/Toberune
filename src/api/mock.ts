@@ -398,6 +398,7 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       byId(state.launchGroups, id)
       state.launchGroups = state.launchGroups.filter((lg) => lg.id !== id)
     }),
+    appRunning: async () => false,
     checkWebLink: async () => null,
     maintenanceReport: async (workspaceId = null): Promise<MaintenanceReport> => {
       const state = collection.read()

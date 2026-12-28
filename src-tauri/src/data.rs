@@ -161,6 +161,15 @@ pub async fn save_launch_group(
 pub async fn delete_launch_group(app: AppHandle, id: String) -> NativeResult<()> {
     query(app, true, move |s| s.delete_launch_group(&id)).await
 }
+#[tauri::command]
+pub async fn app_running(app: AppHandle, id: String) -> NativeResult<bool> {
+    let item = query(app, false, move |s| s.get_item(&id)).await?;
+    if item.input.kind != ItemKind::App || !item.input.args.is_empty() || item.deleted_at.is_some() {
+        return Ok(false);
+    }
+    blocking(move || Ok(toberune_platform::app_window_exists(&item.input.target))).await
+}
+
 /// Only probe a registered address that the user has just reviewed. Release the DB
 /// lock before network I/O and never forward the request to a redirect target.
 #[tauri::command]
@@ -170,7 +179,11 @@ pub async fn check_web_link(app: AppHandle, id: String, expected: String) -> Nat
         || toberune_core::has_placeholders(&expected) {
         return Err("対象が変更されたか、確認できないリンクです。".into());
     }
-    let url = reqwest::Url::parse(&expected).map_err(|_| "無効なURLです。")?;
+    probe_url(&expected).await
+}
+
+async fn probe_url(expected: &str) -> NativeResult<u16> {
+    let url = reqwest::Url::parse(expected).map_err(|_| "無効なURLです。")?;
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         return Err("認証情報を含まない HTTP(S) のみ確認できます。".into());
     }
@@ -391,6 +404,30 @@ pub async fn item_icon(app: AppHandle, id: String) -> NativeResult<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn web_check_uses_head_and_does_not_follow_redirects() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/check", server.local_addr().unwrap());
+        let responder = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            assert!(request.starts_with("HEAD /check "));
+            for line in reader.lines() {
+                if line.unwrap().is_empty() { break; }
+            }
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        tauri::async_runtime::block_on(async {
+            assert!(probe_url("file:///C:/test").await.is_err());
+            assert!(probe_url("https://user:pw@example.test/").await.is_err());
+            assert_eq!(probe_url(&url).await.unwrap(), 302);
+        });
+        responder.join().unwrap();
+    }
+
     #[test]
     fn confirmation_binds_displayed_arguments_and_target() {
         let item = ItemInput::from_target(r"C:\Apps\sample.exe", false, None).unwrap();

@@ -2,12 +2,13 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { api, expandTemplate, fold, hasPlaceholders, kindLabels, searchEngineLabels, webUrlFromInput } from '../api'
 import type { Item, LaunchGroup, SearchEngine, Workspace } from '../api'
+import { setQuickRunning } from '../api/desktop'
 import { registerClipboard } from '../api/clipboard'
 import { calculate, engineUrl, searchFilter } from './shortcuts'
 import { copyToClipboard } from './launch'
 import { ItemIcon } from '../components/ItemIcon'
 import { useItemPage } from './items'
-import { describeError, LaunchConfirmation, launchWithRetry, useLaunchItem } from './launch'
+import { describeError, LaunchConfirmation, groupMessage, launchWithRetry, useLaunchItem } from './launch'
 import { closeResidentWindow, showNotice, showResidentWindow } from './navigation'
 
 const pageSize = 7
@@ -20,6 +21,17 @@ interface QuickCommand {
   hint: string
   keywords: string
   run(): Promise<void>
+}
+
+async function executeQuickGroup(group: LaunchGroup) {
+  if (api.mode === 'desktop') await setQuickRunning(true)
+  try {
+    const report = await launchWithRetry(api, group.entries)
+    showNotice(groupMessage(group.name, report), report.failed.length > 0)
+  } finally {
+    if (api.mode === 'desktop') await setQuickRunning(false)
+  }
+  await closeResidentWindow('quick')
 }
 
 export function QuickSearch({ revision, searchEngine }: { revision: number; searchEngine: SearchEngine }) {
@@ -168,10 +180,7 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
         hint: `${group.entries.length} 件`,
         keywords: `group 起動グループ ${group.name}`,
         async run() {
-          const report = await launchWithRetry(api, group.entries)
-          const suffix = report.failed.length ? `（失敗 ${report.failed.length} 件）` : ''
-          showNotice(`${group.name}: ${report.succeeded} 件を実行しました${suffix}`, report.failed.length > 0)
-          await closeResidentWindow('quick')
+          await executeQuickGroup(group)
         },
       })
     }
@@ -276,10 +285,7 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
     if (opening || launch.pending) return
     setOpening(true)
     try {
-      const report = await launchWithRetry(api, group.entries)
-      const suffix = report.failed.length ? `（失敗 ${report.failed.length} 件）` : ''
-      showNotice(`${group.name}: ${report.succeeded} 件を実行しました${suffix}`, report.failed.length > 0)
-      await closeResidentWindow('quick')
+      await executeQuickGroup(group)
     } catch (cause) {
       showNotice(describeError(cause), true)
     } finally {
@@ -288,6 +294,7 @@ export function QuickSearch({ revision, searchEngine }: { revision: number; sear
   }
 
   function activate(index: number) {
+    if (opening || launch.pending) return
     if (commandMode) {
       const cmd = filteredCommands[index]
       if (cmd) void runCommand(cmd)

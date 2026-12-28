@@ -4,7 +4,7 @@ import type {
   AnalyticsSummary, ItemKind, LaunchGroup, MaintenanceReport, PathReplacePreview,
   SmartCriteria, SmartFolder, SnapshotEntry,
 } from '../api'
-import { describeError, launchWithRetry } from './launch'
+import { describeError, groupMessage, launchWithRetry } from './launch'
 import { showNotice } from './navigation'
 
 export function ToolsSettings({ disabled }: { disabled?: boolean }) {
@@ -130,7 +130,7 @@ export function ToolsSettings({ disabled }: { disabled?: boolean }) {
               <div className="resident-inline-actions">
                 <button type="button" onClick={() => void runTask(async () => {
                   const res = await launchWithRetry(api, group.entries)
-                  showNotice(`${group.name}: ${res.succeeded} 件を実行${res.failed.length ? `（失敗 ${res.failed.length} 件）` : ''}`, res.failed.length > 0)
+                  showNotice(groupMessage(group.name, res), res.failed.length > 0)
                 })}>実行</button>
                 <button type="button" onClick={() => void runTask(async () => {
                   await api.deleteLaunchGroup(group.id)

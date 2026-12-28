@@ -4,7 +4,7 @@ import { api } from '../api'
 import type { LaunchGroup, Settings } from '../api'
 import { ItemIcon } from '../components/ItemIcon'
 import { useItemPage } from './items'
-import { launchWithRetry, describeError, LaunchConfirmation, useLaunchItem } from './launch'
+import { groupMessage, launchWithRetry, describeError, LaunchConfirmation, useLaunchItem } from './launch'
 import { closeResidentWindow, showNotice, showResidentWindow } from './navigation'
 
 const pageSize = 30
@@ -154,7 +154,7 @@ export function FloatWindow({ mode, revision, notices }: { mode: Settings['float
         setRunning(true)
         try {
           const report = await launchWithRetry(api, group.entries)
-          showNotice(group.name + ' — 成功 ' + report.succeeded + ' 件、失敗 ' + report.failed.length + ' 件', !!report.failed.length)
+          showNotice(groupMessage(group.name, report), report.failed.length > 0)
         } catch (cause) {
           setLaunchError(describeError(cause))
         } finally {

@@ -42,6 +42,10 @@ async function listen<T>(name: string, handler: (payload: T) => void): Promise<U
 export function setMainIdle(idle: boolean) {
   return command<void>('set_main_idle', { idle })
 }
+export function setQuickRunning(running: boolean) {
+  return command<void>('set_quick_running', { running })
+}
+
 export function createDesktopApi(): LauncherApi {
   return {
     mode: hasDesktopHost() ? 'desktop' : 'unavailable',
@@ -80,6 +84,7 @@ export function createDesktopApi(): LauncherApi {
     listLaunchGroups: (workspaceId = null) => command('list_launch_groups', { workspaceId }),
     saveLaunchGroup: (id, name, entries, workspaceId = null) => command('save_launch_group', { id, name, entries, workspaceId }),
     deleteLaunchGroup: (id) => command('delete_launch_group', { id }),
+    appRunning: id => command('app_running', { id }),
     checkWebLink: (id, expected) => command('check_web_link', { id, expected }),
     maintenanceReport: (workspaceId = null) => command('maintenance_report', { workspaceId }),
     replacePathPrefix: (fromPrefix, toPrefix, dryRun, workspaceId = null) =>

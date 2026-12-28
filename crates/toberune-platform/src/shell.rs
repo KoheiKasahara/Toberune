@@ -206,6 +206,40 @@ pub fn shell_icon(target: &str, kind: ItemKind) -> Option<String> {
     Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
 }
 
+/// Match visible app windows by full executable path, never by basename alone.
+pub fn app_window_exists(target: &str) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HWND, LPARAM},
+        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+        UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible},
+    };
+    struct Search {
+        target: String,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
+        if IsWindowVisible(window) == 0 { return 1; }
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, &mut pid);
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() { return 1; }
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        // EnumWindows is synchronous and data lives for the entire call.
+        let search = &mut *(data as *mut Search);
+        if ok != 0 && String::from_utf16_lossy(&path[..len as usize]).eq_ignore_ascii_case(&search.target) {
+            search.found = true;
+            return 0;
+        }
+        1
+    }
+    let mut search = Search { target: target.replace('/', "\\"), found: false };
+    unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM); }
+    search.found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

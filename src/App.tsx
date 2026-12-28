@@ -5,7 +5,7 @@ import { api, inputFromTarget, kindLabels, hasPlaceholders } from './api'
 import type { Folder, Item, ItemInput, ItemKind, LaunchGroup, ListQuery, Settings, SmartFolder, SortKey, Workspace } from './api'
 import { setMainIdle } from './api/desktop'
 import { showResidentWindow } from './resident/navigation'
-import { describeError, LaunchConfirmation, launchWithRetry, useLaunchItem } from './resident/launch'
+import { describeError, LaunchConfirmation, groupMessage, launchWithRetry, useLaunchItem } from './resident/launch'
 import { Sidebar, scopeNames } from './components/Sidebar'
 import type { Location } from './components/Sidebar'
 import { useManagerDrag } from './components/drag'
@@ -521,8 +521,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
   async function executeGroup(group: LaunchGroup) {
     try {
       const report = await launchWithRetry(api, group.entries)
-      const suffix = report.failed.length ? `（失敗 ${report.failed.length} 件）` : ''
-      notify(`${group.name}: ${report.succeeded} 件を実行しました${suffix}`, report.failed.length > 0)
+      notify(groupMessage(group.name, report), report.failed.length > 0)
     } catch (cause) {
       onError(cause)
     }
