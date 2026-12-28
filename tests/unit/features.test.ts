@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { calculate, searchFilter, engineUrl } from '../../src/resident/shortcuts'
+import { registerClipboard } from '../../src/api/clipboard'
+import { launchWithRetry } from '../../src/resident/launch'
+import { describe, expect, it, vi } from 'vitest'
 import { createMockApi } from '../../src/api/mock'
 import { expandTemplate, extractPlaceholders } from '../../src/api/model'
 import type { MockStorage } from '../../src/api/mock-persistence'
@@ -97,4 +100,54 @@ describe('trash, workspaces, smart folders, launch groups, maintenance, and snap
     const snapshot = await api.captureWorkspaceSnapshot()
     expect(snapshot.length).toBeGreaterThan(0)
   })
+})
+
+it('parses quick commands without evaluating input', () => {
+  expect(calculate('1280 * 720')).toBe(921600)
+  expect(calculate('-(2 + 3) / 2')).toBe(-2.5)
+  for (const expr of ['alert(1)', '1/0', '1 2', '(4', '2**2']) expect(calculate(expr)).toBeNull()
+  expect(searchFilter('@app Code')).toEqual({ kind: 'app', text: 'Code' })
+  expect(searchFilter('#資料 pdf')).toEqual({ tag: '資料', text: 'pdf' })
+  expect(engineUrl('gh a&b')).toBe('https://github.com/search?q=a%26b')
+})
+
+it('validates before creating clipboard items and skips exact duplicates', async () => {
+  const api = createMockApi(memoryStorage())
+  const url = 'https://example.test/clip'
+  await expect(registerClipboard(api, url + '\ninvalid', null, null)).rejects.toThrow()
+  expect((await api.list({ exactTarget: url })).total).toBe(0)
+  const result = await registerClipboard(api, [url, url, '"C:\\work\\a.txt"'].join('\r\n'), null, null)
+  expect(result.ids).toHaveLength(2)
+  expect((await registerClipboard(api, url, null, null)).ids).toHaveLength(0)
+})
+
+it('retries only failed launches, always starting unconfirmed', async () => {
+  const api = createMockApi(memoryStorage())
+  const entries = (await registerClipboard(api, 'https://example.test/one\nhttps://example.test/two', null, null))
+    .ids.map(itemId => ({ itemId, delayMs: 0 }))
+  const launch = vi.spyOn(api, 'launchItem').mockRejectedValueOnce(new Error('offline'))
+  vi.stubGlobal('window', { confirm: () => true })
+  try {
+    expect((await launchWithRetry(api, entries)).succeeded).toBe(2)
+    expect(launch.mock.calls.map(([id, confirmed]) => [id, confirmed])).toEqual([
+      [entries[0].itemId, false], [entries[1].itemId, false], [entries[0].itemId, false],
+    ])
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('skips an already visible application and respects explicit cancellations', async () => {
+  const api = createMockApi(memoryStorage())
+  const app = await api.createItem({ name: 'Example', kind: 'app', target: 'C:\\Test\\example.exe' })
+  const entries = [{ itemId: app.id, delayMs: 0 }]
+  vi.spyOn(api, 'appRunning').mockResolvedValueOnce(true)
+  const launch = vi.spyOn(api, 'launchItem')
+  expect((await launchWithRetry(api, entries)).skipped).toBe(1)
+  expect(launch).not.toHaveBeenCalled()
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal('window', { confirm })
+  try {
+    expect((await launchWithRetry(api, entries)).failed).toHaveLength(1)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(launch).toHaveBeenCalledTimes(1)
+  } finally { vi.unstubAllGlobals() }
 })

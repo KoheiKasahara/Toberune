@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { expandTemplate, extractPlaceholders } from '../api/model'
-import type { Item, LauncherApi, LaunchResult } from '../api/types'
+import { hasPlaceholders, expandTemplate, extractPlaceholders } from '../api/model'
+import type { Item, LauncherApi, LaunchResult, LaunchGroupEntry } from '../api/types'
 
 export function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -212,7 +212,8 @@ export function LaunchConfirmation({ launch }: { launch: ReturnType<typeof useLa
 
 export interface GroupLaunchReport {
   succeeded: number
-  failed: { name: string; reason: string }[]
+  skipped: number
+  failed: { itemId: string; delayMs: number; name: string; reason: string }[]
 }
 
 /** Run every entry in a launch group sequentially, waiting delayMs before each step. */
@@ -221,7 +222,9 @@ export async function runLaunchGroup(
   entries: { itemId: string; delayMs: number }[],
 ): Promise<GroupLaunchReport> {
   let succeeded = 0
-  const failed: { name: string; reason: string }[] = []
+  let skipped = 0
+  const openedApps = new Set<string>()
+  const failed: GroupLaunchReport['failed'] = []
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]
     if (i > 0 && entry.delayMs > 0) {
@@ -231,21 +234,53 @@ export async function runLaunchGroup(
     try {
       const item = await api.getItem(entry.itemId)
       name = item.name
+      if (item.deletedAt != null) throw new Error('ゴミ箱にあります')
+      if (hasPlaceholders(item.target)) throw new Error('引数を入力して個別に起動してください')
       if (item.kind === 'snippet') {
         await copyToClipboard(item.target)
         await api.recordItemUsage(item.id).catch(() => undefined)
         succeeded++
       } else {
-        const res = await api.launchItem(item.id, true, { target: item.target, kind: item.kind, args: [...item.args] })
-        if (res === 'confirmationRequired') {
-          failed.push({ name, reason: '確認が必要です' })
-        } else {
-          succeeded++
+        const appPath = item.kind === 'app' && !item.args.length ? item.target.replaceAll('/', '\\').toLowerCase() : ''
+        if (appPath && (openedApps.has(appPath) || await api.appRunning(item.id))) {
+          skipped++
+          continue
         }
+        const expected = { target: item.target, kind: item.kind, args: [...item.args] }
+        const result = await api.launchItem(item.id, false, expected)
+        if (result === 'confirmationRequired') {
+          const details = [name, item.target, ...item.args].join('\n')
+          if (!window.confirm('次の対象を起動しますか？\n' + details)) throw new Error('キャンセル')
+          if (await api.launchItem(item.id, true, expected) === 'confirmationRequired')
+            throw new Error('対象が変わりました。再確認してください')
+        }
+        if (appPath) openedApps.add(appPath)
+        succeeded++
       }
     } catch (error) {
-      failed.push({ name, reason: describeError(error) })
+      failed.push({ ...entry, name, reason: describeError(error) })
     }
   }
-  return { succeeded, failed }
+  return { succeeded, skipped, failed }
+}
+
+export function groupMessage(name: string, report: GroupLaunchReport) {
+  const skipped = report.skipped ? '（起動済み ' + report.skipped + ' 件）' : ''
+  const failures = report.failed.length ? '（失敗 ' + report.failed.length + ' 件）' : ''
+  return name + ' — ' + report.succeeded + ' 件を実行しました' + skipped + failures
+}
+
+// A retry never repeats successful launches. Cancellations stay cancelled.
+export async function launchWithRetry(api: LauncherApi, entries: LaunchGroupEntry[]) {
+  const report = await runLaunchGroup(api, entries)
+  const retryable = report.failed.filter(failure => failure.reason !== 'キャンセル')
+  if (!retryable.length) return report
+  const details = retryable.map(failure => failure.name + ' — ' + failure.reason).join('\n')
+  if (!window.confirm(details + '\n\n失敗した ' + retryable.length + ' 件だけ再実行しますか？')) return report
+  const retry = await runLaunchGroup(api, retryable)
+  return {
+    succeeded: report.succeeded + retry.succeeded,
+    skipped: report.skipped + retry.skipped,
+    failed: [...report.failed.filter(failure => failure.reason === 'キャンセル'), ...retry.failed],
+  }
 }

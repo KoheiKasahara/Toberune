@@ -11,6 +11,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 tokio = { version = "1", features = ["sync", "time"] }
 webview2-com = "0.39"
 windows-core = "0.62"

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { LaunchGroupEntry, Workspace } from '../api'
 import { Dialog } from './Dialog'
@@ -85,11 +85,25 @@ export function LaunchGroupDialog({
   onSaved(name: string): void
 }) {
   const [name, setName] = useState('')
+  const [order, setOrder] = useState(itemIds)
+  const [names, setNames] = useState(new Map<string, string>())
+  useEffect(() => {
+    let live = true
+    void Promise.all(itemIds.map(async id => [id, (await api.getItem(id)).name] as const))
+      .then(rows => { if (live) setNames(new Map(rows)) })
+      .catch(() => { if (live) setNames(new Map()) })
+    return () => { live = false }
+  }, [itemIds])
+  function move(index: number, delta: number) {
+    const next = order.slice()
+    next.splice(index + delta, 0, ...next.splice(index, 1))
+    setOrder(next)
+  }
   const [delayMs, setDelayMs] = useState(300)
 
   return (
     <Dialog title="起動グループを作成" action="保存" onClose={onClose} onSubmit={async () => {
-      const entries: LaunchGroupEntry[] = itemIds.map((itemId, index) => ({
+      const entries: LaunchGroupEntry[] = order.map((itemId, index) => ({
         itemId,
         delayMs: index === 0 ? 0 : Math.max(0, Math.min(10000, delayMs)),
       }))
@@ -98,6 +112,13 @@ export function LaunchGroupDialog({
     }}>
       <p>選択した {itemIds.length} 件を順番に一括起動するグループを作成します。</p>
       <label>グループ名<input autoFocus required placeholder="例: 朝イチ作業セット" value={name} onChange={(e) => setName(e.target.value)} /></label>
+      <ol style={{ maxHeight: '30vh', overflow: 'auto' }}>
+        {order.map((id, i) => <li key={id}>
+          <button type="button" disabled={!i} aria-label="上へ" onClick={() => move(i, -1)}>↑</button>
+          <button type="button" disabled={i === order.length - 1} aria-label="下へ" onClick={() => move(i, 1)}>↓</button>
+          {names.get(id) ?? id}
+        </li>)}
+      </ol>
       <label>各項目間の待機時間（ミリ秒）
         <input type="number" min={0} max={10000} step={100} value={delayMs} onChange={(e) => setDelayMs(Number(e.target.value) || 0)} />
       </label>

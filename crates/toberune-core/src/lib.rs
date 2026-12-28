@@ -243,6 +243,8 @@ pub enum SortKey {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ListQuery {
+    pub tag: Option<String>,
+    pub exact_target: Option<String>,
     pub workspace_id: Option<String>,
     pub scope: Scope,
     pub folder_id: Option<String>,
@@ -257,6 +259,8 @@ pub struct ListQuery {
 impl Default for ListQuery {
     fn default() -> Self {
         Self {
+            tag: None,
+            exact_target: None,
             workspace_id: None,
             scope: Scope::All,
             folder_id: None,

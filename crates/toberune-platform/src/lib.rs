@@ -4,7 +4,7 @@ use toberune_core::{classify_target, ItemKind};
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
-pub use shell::{is_local_directory, launch, shell_icon, show_error};
+pub use shell::{app_window_exists, is_local_directory, launch, shell_icon, show_error};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct LaunchTarget {

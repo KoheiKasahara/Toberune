@@ -1,10 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
-import { api, inputFromTarget, kindLabels } from './api'
+import { clipboardLines, registerClipboard } from './api/clipboard'
+import { api, inputFromTarget, kindLabels, hasPlaceholders } from './api'
 import type { Folder, Item, ItemInput, ItemKind, LaunchGroup, ListQuery, Settings, SmartFolder, SortKey, Workspace } from './api'
 import { setMainIdle } from './api/desktop'
 import { showResidentWindow } from './resident/navigation'
-import { describeError, LaunchConfirmation, runLaunchGroup, useLaunchItem } from './resident/launch'
+import { describeError, LaunchConfirmation, groupMessage, launchWithRetry, useLaunchItem } from './resident/launch'
 import { Sidebar, scopeNames } from './components/Sidebar'
 import type { Location } from './components/Sidebar'
 import { useManagerDrag } from './components/drag'
@@ -26,6 +27,7 @@ const ContextMenu = lazy(() => import('./components/ContextMenu').then(m => ({ d
 
 type Panel = { type: 'edit'; item?: Item; draft?: Partial<ItemInput> } | { type: 'folder'; task: FolderTask } |
   { type: 'delete' | 'move' | 'purge' | 'group'; ids: string[]; query: ListQuery } |
+  { type: 'paste'; text: string } | { type: 'probe'; item: Item } |
   { type: 'workspaces' } | { type: 'emptyTrash' }
 type Menu = ({ type: 'items'; item: Item; ids: string[] } | { type: 'folder'; folder: Folder }) & { x: number; y: number }
 interface UndoOp {
@@ -328,8 +330,10 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
         setMenu(null)
         if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
           void navigator.clipboard.readText().then(clip => {
-            const trimmed = clip.trim()
-            setPanel({ type: 'edit', draft: trimmed ? inputFromTarget(trimmed, currentFolder) : undefined })
+            const lines = clipboardLines(clip)
+            if (lines.length > 1) { setPanel({ type: 'paste', text: lines.join('\n') }); return }
+            const trimmed = lines[0]
+            setPanel({ type: 'edit', draft: trimmed ? { ...inputFromTarget(trimmed, currentFolder), kind: undefined } : undefined })
           }, () => setPanel({ type: 'edit' }))
         } else {
           setPanel({ type: 'edit' })
@@ -498,6 +502,9 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
           if (current.pinned && query.scope === 'pinned') removeFromSelection([current.id])
         }) },
       ] : []),
+      ...(ids.length === 1 && item.kind === 'web' && !hasPlaceholders(item.target) ? [
+        { label: 'Webリンクの応答を確認', run: single(current => setPanel({ type: 'probe', item: current })) },
+      ] : []),
       { label: '複製', run: () => act('duplicate', ids) },
       { label: 'フォルダへ移動', run: () => act('move', ids) },
       { label: '起動グループを作成', run: () => setPanel({ type: 'group', ids, query }) },
@@ -513,9 +520,8 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
   }
   async function executeGroup(group: LaunchGroup) {
     try {
-      const report = await runLaunchGroup(api, group.entries)
-      const suffix = report.failed.length ? `（失敗 ${report.failed.length} 件）` : ''
-      notify(`${group.name}: ${report.succeeded} 件を実行しました${suffix}`, report.failed.length > 0)
+      const report = await launchWithRetry(api, group.entries)
+      notify(groupMessage(group.name, report), report.failed.length > 0)
     } catch (cause) {
       onError(cause)
     }
@@ -631,6 +637,8 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
               redo: async () => { await api.updateItem(prev.id, input) },
             })
           } else {
+            if (panel.draft && (await api.list({ workspaceId, exactTarget: input.target.trim(), limit: 0 })).total)
+              throw new Error('同じリンク先が登録済みです。')
             const created = await api.createItem(input, wsArg)
             pushUndo({
               label: 'リンクの追加',
@@ -682,6 +690,25 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
       })
       select(new Set()); notify(ids.length + ' 件のリンクをゴミ箱へ移動しました（Ctrl+Z で元に戻せます）。')
     }}><p>選択した {panel.ids.length} 件のリンクをゴミ箱へ移動します。</p></Dialog>}
+    {panel?.type === 'probe' && <Dialog title="Webリンクの応答を確認" action="確認する" onClose={closePanel} onSubmit={async () => {
+      const status = await api.checkWebLink(panel.item.id, panel.item.target)
+      const result = status === null ? 'ブラウザモックでは通信しません。'
+        : status === 404 || status === 410 ? 'リンク切れ候補'
+        : status < 300 ? '応答あり' : status < 400 ? '転送先は未確認' : '判定できません'
+      notify(panel.item.name + ' — ' + (status ? 'HTTP ' + status + ' ' : '') + result, !!status && status >= 400)
+    }}>
+      <p>次のURLに HEAD リクエストを送ります。転送先には接続しません。</p>
+      <p style={{ overflowWrap: 'anywhere' }}>{panel.item.target}</p>
+    </Dialog>}
+    {panel?.type === 'paste' && <Dialog title="クイック登録" action="まとめて登録" onClose={closePanel} onSubmit={async () => {
+      const { ids, message } = await registerClipboard(api, panel.text, currentFolder, wsArg)
+      if (ids.length) pushUndo({ label: 'クイック登録', undo: () => api.trashItems(ids), redo: () => api.restoreItems(ids) })
+      notify(message)
+    }}>
+      <p>保存先は {folders.find(f => f.id === currentFolder)?.name ?? '最上位'} です。登録済みの対象はスキップします。</p>
+      <label>URL または絶対パス（1行に1件）<textarea autoFocus rows={6} required value={panel.text}
+        onChange={event => setPanel({ type: 'paste', text: event.target.value })} /></label>
+    </Dialog>}
     {panel?.type === 'purge' && <Dialog title="完全に削除" action="完全に削除" onClose={closePanel} onSubmit={async () => {
       await api.deleteItems(panel.ids)
       select(new Set())
@@ -692,7 +719,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
       select(new Set())
       notify(removed + ' 件のリンクを完全に削除しました。')
     }}><p>ゴミ箱内のすべてのリンクを完全に削除します。この操作は元に戻せません。</p></Dialog>}
-    <MainDraftGuard editing={!!panel && (panel.type === 'edit' || panel.type === 'move' || panel.type === 'group' ||
+    <MainDraftGuard editing={!!panel && (panel.type === 'edit' || panel.type === 'move' || panel.type === 'group' || panel.type === 'paste' ||
       (panel.type === 'folder' && panel.task.type !== 'delete'))} onError={onError} />
     <LaunchConfirmation launch={launch} />
     {notice && <div className={'manager-toast' + (notice.error ? ' error' : '')} role={notice.error ? 'alert' : 'status'}>
