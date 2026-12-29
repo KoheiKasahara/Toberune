@@ -128,7 +128,7 @@ export interface ListQuery {
 export interface ItemPage { items: Item[]; total: number }
 export interface DropPosition { x: number; y: number }
 export interface Settings {
-  theme: 'light' | 'dark'
+  theme: 'light' | 'dark' | 'system'
   view: 'list' | 'cards'
   sort: SortKey
   descending: boolean

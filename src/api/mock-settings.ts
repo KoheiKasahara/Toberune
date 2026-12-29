@@ -15,7 +15,7 @@ function validHotkey(value: string): boolean {
 }
 export function applySettings(current: Settings, patch: Partial<Settings>): Settings {
   const settings = { ...current, ...patch, columnWidths: { ...current.columnWidths, ...patch.columnWidths } }
-  if (!['light', 'dark'].includes(settings.theme) || !['list', 'cards'].includes(settings.view) ||
+  if (!['light', 'dark', 'system'].includes(settings.theme) || !['list', 'cards'].includes(settings.view) ||
       !['manual', 'name', 'kind', 'target', 'tags', 'recent', 'frequent'].includes(settings.sort) ||
       !['tray', 'float', 'exit'].includes(settings.closeAction) || !['main', 'tray', 'float'].includes(settings.startupMode) ||
       !['dock', 'button', 'edge'].includes(settings.floatMode) || typeof settings.alwaysOnTop !== 'boolean' ||
