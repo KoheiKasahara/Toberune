@@ -476,7 +476,7 @@ export function createMockApi(storage?: MockStorage): LauncherApi {
       return collection.change((state) => insert(state, inputs))
     },
     launchItem: async (id, confirmed = false, expected) => {
-      const result = simulateLaunch(byId(collection.read().items, id), confirmed, expected)
+      const result = simulateLaunch(byId(collection.read().items, id), confirmed, expected, preferences.read().confirmLaunch)
       if (result === 'simulated') await recordUsage(id)
       return result
     },

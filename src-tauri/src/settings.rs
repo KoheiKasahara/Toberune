@@ -26,6 +26,9 @@ pub struct Settings {
     pub record_history: bool,
     /// The number of launches the history retains.
     pub history_limit: u32,
+    /// Targets such as applications, scripts, shortcuts and custom URIs ask
+    /// before launching only while this is on.
+    pub confirm_launch: bool,
 }
 
 impl Default for Settings {
@@ -35,7 +38,7 @@ impl Default for Settings {
             descending: false, column_widths: BTreeMap::new(), hotkey: "Alt+K".into(),
             close_action: "tray".into(), autostart: false, startup_mode: "main".into(),
             float_mode: "dock".into(), always_on_top: true, search_engine: "google".into(),
-            record_history: true, history_limit: 1000,
+            record_history: true, history_limit: 1000, confirm_launch: true,
         }
     }
 }
@@ -244,5 +247,14 @@ mod tests {
         let next = Settings::default().with_patch(patch.as_object().unwrap().clone()).unwrap();
         assert!(!next.record_history);
         assert_eq!(next.history_limit, 100);
+    }
+
+    #[test]
+    fn launch_confirmation_defaults_on_and_can_be_turned_off() {
+        // Settings saved before the option existed keep asking.
+        let saved: Settings = serde_json::from_value(serde_json::json!({ "theme": "dark" })).unwrap();
+        assert!(saved.confirm_launch);
+        let patch = serde_json::json!({ "confirmLaunch": false });
+        assert!(!Settings::default().with_patch(patch.as_object().unwrap().clone()).unwrap().confirm_launch);
     }
 }

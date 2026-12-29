@@ -2,7 +2,7 @@ import { classifyTarget, isWindowsPath, supportsLaunchArgs } from './model'
 import type { Item, LaunchResult, LaunchTarget } from './types'
 
 // Preview only. The Windows adapter independently classifies the actual target.
-export function simulateLaunch(item: Item, confirmed: boolean, expected?: LaunchTarget): LaunchResult {
+export function simulateLaunch(item: Item, confirmed: boolean, expected?: LaunchTarget, ask = true): LaunchResult {
   if (item.kind === 'snippet') {
     throw new Error('スニペットはクリップボードにコピーして使用します。')
   }
@@ -28,5 +28,5 @@ export function simulateLaunch(item: Item, confirmed: boolean, expected?: Launch
   const ordinary = /\.(?:txt|pdf|csv|md|rtf|docx|xlsx|pptx|png|jpg|jpeg|gif|bmp|webp|mp3|wav|mp4)$/iu.test(path)
   const needsConfirmation = elevated.includes(item.kind) || elevated.includes(actual) ||
     (actual === 'file' && item.kind !== 'folder' && !ordinary)
-  return needsConfirmation && !confirmed ? 'confirmationRequired' : 'simulated'
+  return ask && needsConfirmation && !confirmed ? 'confirmationRequired' : 'simulated'
 }
