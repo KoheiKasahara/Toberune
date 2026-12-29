@@ -1,21 +1,25 @@
 import { useMemo, useState } from 'react'
 import type { MouseEvent, Ref } from 'react'
 import { api } from '../api'
-import type { Folder, Scope } from '../api'
+import type { Folder, LaunchGroup, Scope, SmartFolder } from '../api'
 import { folderEntries } from './folders'
 
 export interface Location {
   scope: Scope
   folderId: string | null
+  smartFolderId?: string | null
 }
 
 export const sections = { all: 'すべて', favorites: 'お気に入り', pinned: 'ピン留め' } as const
 /** Views built from the launch history. */
 export const historySections = { recent: '最近使った', frequent: 'よく使う' } as const
-export const scopeNames = { ...sections, ...historySections }
+export const scopeNames: Record<Scope, string> = { ...sections, ...historySections, folder: 'フォルダ', trash: 'ゴミ箱' }
 const symbols = { all: '▦', favorites: '★', pinned: '⌖' }
 
-export function Sidebar({ ref, drawer = false, hidden = false, onEscape, folders, location, navigate, create, menu, showWindow }: {
+export function Sidebar({
+  ref, drawer = false, hidden = false, onEscape, folders, location, navigate, create, menu, showWindow,
+  workspaceName = '個人ワークスペース', onSwitchWorkspace, smartFolders = [], launchGroups = [], onRunGroup, trashCount = 0,
+}: {
   ref?: Ref<HTMLElement>
   /** In a narrow window the tree opens over the list from the title bar. */
   drawer?: boolean
@@ -27,6 +31,12 @@ export function Sidebar({ ref, drawer = false, hidden = false, onEscape, folders
   create(parentId: string | null): void
   menu(folder: Folder, event: MouseEvent): void
   showWindow(window: 'settings' | 'quick' | 'float'): void
+  workspaceName?: string
+  onSwitchWorkspace?(): void
+  smartFolders?: SmartFolder[]
+  launchGroups?: LaunchGroup[]
+  onRunGroup?(group: LaunchGroup): void
+  trashCount?: number
 }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const entries = useMemo(() => folderEntries(folders, collapsed), [folders, collapsed])
@@ -43,22 +53,59 @@ export function Sidebar({ ref, drawer = false, hidden = false, onEscape, folders
     hidden={hidden} onKeyDown={event => {
       if (drawer && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onEscape?.() }
     }}>
-    <div className="workspace-name">個人ワークスペース</div>
+    <div className="workspace-name" role={onSwitchWorkspace ? 'button' : undefined}
+      tabIndex={onSwitchWorkspace ? 0 : undefined}
+      title={onSwitchWorkspace ? 'ワークスペースを切り替え・管理' : undefined}
+      onClick={() => onSwitchWorkspace?.()}
+      onKeyDown={e => { if (onSwitchWorkspace && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onSwitchWorkspace() } }}>
+      {workspaceName}
+    </div>
     <nav aria-label="分類">
       {(Object.keys(sections) as (keyof typeof sections)[]).map(scope =>
-        <button key={scope} className={'nav' + (location.scope === scope ? ' active' : '')}
+        <button key={scope} className={'nav' + (location.scope === scope && !location.smartFolderId ? ' active' : '')}
           data-dest-folder={scope === 'all' ? '' : undefined}
-          aria-current={location.scope === scope ? 'page' : undefined}
+          aria-current={location.scope === scope && !location.smartFolderId ? 'page' : undefined}
           onClick={() => navigate({ scope, folderId: null })}>
           <span className="nav-symbol" aria-hidden="true">{symbols[scope]}</span>{sections[scope]}
         </button>)}
+      {(trashCount > 0 || location.scope === 'trash') && (
+        <button className={'nav' + (location.scope === 'trash' ? ' active' : '')}
+          aria-current={location.scope === 'trash' ? 'page' : undefined}
+          onClick={() => navigate({ scope: 'trash', folderId: null })}>
+          <span className="nav-symbol" aria-hidden="true">⌫</span>ゴミ箱 ({trashCount})
+        </button>
+      )}
     </nav>
+    {smartFolders.length > 0 && <>
+      <div className="section">スマートフォルダ</div>
+      <nav aria-label="スマートフォルダ">
+        {smartFolders.map(sf => {
+          const active = location.smartFolderId === sf.id
+          return <button key={sf.id} className={'nav' + (active ? ' active' : '')}
+            aria-current={active ? 'page' : undefined}
+            onClick={() => navigate({ scope: 'all', folderId: null, smartFolderId: sf.id })}>
+            <span className="nav-symbol" aria-hidden="true">◈</span>{sf.name}
+          </button>
+        })}
+      </nav>
+    </>}
+    {launchGroups.length > 0 && <>
+      <div className="section">起動グループ</div>
+      <nav aria-label="起動グループ">
+        {launchGroups.map(group => (
+          <button key={group.id} className="nav" title={`${group.name} (${group.entries.length} 件を一括起動)`}
+            onClick={() => onRunGroup?.(group)}>
+            <span className="nav-symbol" aria-hidden="true">▶</span>{group.name}
+          </button>
+        ))}
+      </nav>
+    </>}
     <div className="section folder-section"><span>フォルダ</span>
       <button className="mini-action" title="新しいフォルダ" aria-label="新しいフォルダ" onClick={() => create(null)}>＋</button>
     </div>
     <nav aria-label="フォルダ">
       {entries.map(({ folder, depth, path, hasChildren }) => {
-        const active = location.scope === 'folder' && location.folderId === folder.id
+        const active = location.scope === 'folder' && location.folderId === folder.id && !location.smartFolderId
         return <div key={folder.id} className={'folder-row' + (active ? ' active' : '')} data-dest-folder={folder.id}
           style={{ paddingInlineStart: Math.min(depth, 7) * 11 }}
           onContextMenu={event => { event.preventDefault(); menu(folder, event) }}>

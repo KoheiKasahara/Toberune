@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import App from '../App'
 import { api, defaultSettings } from '../api'
 import type { Settings, Unsubscribe, WindowKind } from '../api'
 import { matchesAccelerator } from './hotkey'
@@ -8,6 +7,8 @@ import { closeResidentWindow, noticeEvent, showNotice, showResidentWindow } from
 import type { ResidentNotice } from './navigation'
 import './resident.css'
 
+const loadApp = () => import('../App')
+const App = lazy(loadApp)
 const QuickSearch = lazy(() => import('./QuickSearch').then(module => ({ default: module.QuickSearch })))
 const SettingsWindow = lazy(() => import('./SettingsWindow').then(module => ({ default: module.SettingsWindow })))
 const FloatWindow = lazy(() => import('./FloatWindow').then(module => ({ default: module.FloatWindow })))
@@ -22,6 +23,9 @@ function currentRoute(): Route {
   if (kind === 'quick' || kind === 'settings' || kind === 'float') return kind
   if (api.mode === 'mock' && (kind === 'tray' || kind === 'exit')) return kind
   return 'main'
+}
+if (typeof window !== 'undefined' && currentRoute() === 'main') {
+  void loadApp()
 }
 
 function BrowserTray({ exited, settings }: { exited: boolean; settings: Settings }) {
@@ -177,7 +181,9 @@ export function ResidentRoot() {
   const managerReady = api.mode === 'unavailable' || subscribed && (settings || settingsError)
   return <>
     {showManager && <div className="resident-manager-host" hidden={route !== 'main'}>
-      {managerReady && <App settings={activeSettings} revision={revision} onSettings={acceptSettings} />}
+      <Suspense fallback={null}>
+        {managerReady && <App settings={activeSettings} revision={revision} onSettings={acceptSettings} />}
+      </Suspense>
     </div>}
     <Suspense fallback={null}>
       {showSettings && <div hidden={route !== 'settings'}>

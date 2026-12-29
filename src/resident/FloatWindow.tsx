@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react'
 import { api } from '../api'
-import type { Settings } from '../api'
+import type { LaunchGroup, Settings } from '../api'
 import { ItemIcon } from '../components/ItemIcon'
 import { useItemPage } from './items'
-import { describeError, LaunchConfirmation, useLaunchItem } from './launch'
+import { groupMessage, launchWithRetry, describeError, LaunchConfirmation, useLaunchItem } from './launch'
 import { closeResidentWindow, showNotice, showResidentWindow } from './navigation'
 
 const pageSize = 30
@@ -15,6 +15,15 @@ export function FloatWindow({ mode, revision, notices }: { mode: Settings['float
   const [open, setOpen] = useState(false)
   const [panel, setPanel] = useState<Panel>('compact')
   const [offset, setOffset] = useState(0)
+  const [groups, setGroups] = useState<LaunchGroup[]>([])
+  const [running, setRunning] = useState(false)
+  useEffect(() => {
+    if (panel !== 'menu') return
+    let live = true
+    void api.listLaunchGroups().then(rows => { if (live) setGroups(rows) })
+      .catch(cause => { if (live) setLaunchError(describeError(cause)) })
+    return () => { live = false }
+  }, [panel, revision])
   const [launchError, setLaunchError] = useState('')
   const expanded = mode === 'dock' || open
   const { page, error, retry } = useItemPage('pinned', '', offset, pageSize, revision, expanded)
@@ -141,6 +150,17 @@ export function FloatWindow({ mode, revision, notices }: { mode: Settings['float
           if (event.button === 0) void api.startFloatDrag().catch(error => setLaunchError(describeError(error)))
         }}>フロートを移動</button>}
       <button onClick={() => void closeResidentWindow('float')}>フロートを閉じる</button>
+      {groups.map(group => <button key={group.id} disabled={running} onClick={async () => {
+        setRunning(true)
+        try {
+          const report = await launchWithRetry(api, group.entries)
+          showNotice(groupMessage(group.name, report), report.failed.length > 0)
+        } catch (cause) {
+          setLaunchError(describeError(cause))
+        } finally {
+          setRunning(false)
+        }
+      }}>▶ {group.name}</button>)}
       {launchError && <p className="resident-error" role="alert">{launchError}</p>}
     </nav> : <>
       <button ref={logo} type="button" className="resident-float-toggle" aria-label={logoLabel} title={logoLabel}
