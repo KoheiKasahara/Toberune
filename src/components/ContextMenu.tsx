@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-export interface MenuAction { label: string; run(): void; disabled?: boolean }
+export interface MenuAction { label: string; run(): void; disabled?: boolean; /** Shown beside the label, as in aria-keyshortcuts. */ shortcut?: string }
 
 export function ContextMenu({ x, y, actions, close }: { x: number; y: number; actions: MenuAction[]; close(): void }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -32,6 +32,9 @@ export function ContextMenu({ x, y, actions, close }: { x: number; y: number; ac
       buttons[(next + buttons.length) % buttons.length]?.focus()
     }}>
     {actions.map(action => <button key={action.label} role="menuitem" disabled={action.disabled}
-      onClick={() => { close(); action.run() }}>{action.label}</button>)}
+      aria-keyshortcuts={action.shortcut?.replace('Ctrl+', 'Control+')} onClick={() => { close(); action.run() }}>
+      <span>{action.label}</span>
+      {action.shortcut && <kbd className="menu-shortcut" aria-hidden="true">{action.shortcut}</kbd>}
+    </button>)}
   </div>
 }

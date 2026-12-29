@@ -2,7 +2,7 @@ import { inputFromTarget, validateDropTargets } from './model'
 import type { ItemInput, LauncherApi } from './types'
 
 export function clipboardLines(text: string) {
-  return text.split(/[\r\n]+/u).map(line => line.trim().replace(/^"(.+)"$/u, '$1')).filter(Boolean)
+  return text.split(/[\r\n]+/u).map(line => line.trim().replace(/^"(.+)"$/u, '$1')).filter(Boolean).map(line => /^www\./iu.test(line) ? 'https://' + line : line)
 }
 
 export async function registerClipboard(api: LauncherApi, text: string, folderId: string | null, workspaceId: string | null) {

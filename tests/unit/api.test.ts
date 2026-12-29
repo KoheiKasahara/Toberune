@@ -15,6 +15,14 @@ function memoryStorage() {
 const note: ItemInput = { name: '設計ノート', target: 'C:\\資料\\設計.pdf', kind: 'file' }
 afterEach(() => vi.unstubAllGlobals())
 
+it('システム外観を保存できる', async () => {
+  const storage = memoryStorage()
+  const api = createMockApi(storage)
+  await api.updateSettings({ theme: 'system' })
+  expect((await createMockApi(storage).getSettings()).theme).toBe('system')
+  await expect(api.updateSettings({ theme: 'auto' as never })).rejects.toThrow()
+})
+
 describe('ブラウザのコレクション', () => {
   it('承認版の固定データをページ単位で返す', async () => {
     const api = createMockApi(memoryStorage())

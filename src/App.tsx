@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { clipboardLines, registerClipboard } from './api/clipboard'
+import { writeClipboard, isEditable } from './components/clipboard'
 import { api, inputFromTarget, kindLabels, hasPlaceholders } from './api'
 import type { Folder, Item, ItemInput, ItemKind, LaunchGroup, ListQuery, Settings, SmartFolder, SortKey, Workspace } from './api'
 import { setMainIdle } from './api/desktop'
@@ -316,7 +317,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
         event.keyCode === 229 || !(event.ctrlKey || event.metaKey) || event.altKey) return
       const key = event.key.toLowerCase()
       const targetEl = event.target as HTMLElement | null
-      const inInput = targetEl && (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA')
+      const inInput = isEditable(targetEl)
       if (!event.shiftKey && key === 'f') {
         event.preventDefault()
         searchField.current?.focus()
@@ -325,9 +326,17 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
         event.preventDefault()
         setMenu(null)
         setPanel({ type: 'edit' })
-      } else if (event.shiftKey && key === 'v' && !inInput) {
+      } else if (key === 'v' && !inInput) {
         event.preventDefault()
         setMenu(null)
+        if (!event.shiftKey && typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+          void navigator.clipboard.readText().then(async clip => {
+            const { ids, message } = await registerClipboard(api, clip, currentFolder, workspaceId === 'default' ? null : workspaceId)
+            if (ids.length) pushUndo({ label: 'クイック登録', undo: () => api.trashItems(ids), redo: () => api.restoreItems(ids) })
+            notify(message)
+          }).catch(onError)
+          return
+        }
         if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
           void navigator.clipboard.readText().then(clip => {
             const lines = clipboardLines(clip)
@@ -348,7 +357,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [blocked, currentFolder, performUndo, performRedo])
+  }, [blocked, currentFolder, workspaceId, pushUndo, notify, onError, performUndo, performRedo])
 
   function removeFromSelection(ids: string[]) {
     select(previous => {
@@ -378,9 +387,16 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     }
     return selected
   }
+  async function copyTargets(ids: string[]) {
+    if (ids.length > 1000) throw new Error('リンク先は一度に 1,000 件までコピーできます。')
+    const items = await Promise.all(ids.map(id => api.getItem(id)))
+    await writeClipboard(items.map(item => item.target).join('\n'))
+    notify(ids.length === 1 ? 'リンク先をコピーしました。' : ids.length + ' 件のリンク先をコピーしました。')
+  }
   async function perform(action: SelectionAction, requested: string[]) {
     const ids = await checked(requested, query)
     if (!ids.length) return
+    if (action === 'copy') { await copyTargets(ids); return }
     if (action !== 'duplicate') { setPanel({ type: action, ids, query }); return }
     const items = await api.duplicateItems(ids)
     select(new Set(items.map(item => item.id)))
@@ -489,7 +505,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
     return [
       ...(ids.length === 1 ? [
         { label: item.kind === 'snippet' ? 'コピー' : '起動', run: single(current => launch.request(current)) },
-        { label: '編集', run: single(current => setPanel({ type: 'edit', item: current })) },
+        { label: '編集', shortcut: 'F2', run: single(current => setPanel({ type: 'edit', item: current })) },
         { label: item.favorite ? 'お気に入りを解除' : 'お気に入りに追加', run: single(toggleFavorite) },
         { label: item.pinned ? 'ピン留めを解除' : 'フロートにピン留め', run: single(async current => {
           const next = !current.pinned
@@ -505,13 +521,14 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
       ...(ids.length === 1 && item.kind === 'web' && !hasPlaceholders(item.target) ? [
         { label: 'Webリンクの応答を確認', run: single(current => setPanel({ type: 'probe', item: current })) },
       ] : []),
-      { label: '複製', run: () => act('duplicate', ids) },
+      { label: 'リンク先をコピー', shortcut: 'Ctrl+C', run: () => act('copy', ids) },
+      { label: '複製', shortcut: 'Ctrl+D', run: () => act('duplicate', ids) },
       { label: 'フォルダへ移動', run: () => act('move', ids) },
       { label: '起動グループを作成', run: () => setPanel({ type: 'group', ids, query }) },
       { label: 'ファイルに書き出す', run: () => {
         void api.exportData(ids, exportFileName()).then(result => { if (result) notify(exportMessage(result)) }).catch(onError)
       } },
-      { label: '削除', run: () => act('delete', ids) },
+      { label: '削除', shortcut: 'Delete', run: () => act('delete', ids) },
     ]
   }
   function openResident(mode: Parameters<typeof showResidentWindow>[0]) {
@@ -528,6 +545,36 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
   }
   const firstFolder = folders.find(folder => folder.parentId === null)
   const wsArg = workspaceId === 'default' ? null : workspaceId
+  // Guidance for an empty view. Filters first, since they hide existing links.
+  function emptyState() {
+    if (query.text || query.kind) return <div className="empty empty-guide">
+      <p>該当するリンクがありません。</p>
+      <button onClick={() => { setSearch(''); setKind(''); select(new Set()); searchField.current?.focus() }}>検索条件をクリア</button>
+    </div>
+    const add = <button className="primary" onClick={() => setPanel({ type: 'edit' })}>
+      {location.scope === 'folder' ? 'このフォルダに追加' : 'リンクを追加'}</button>
+    switch (location.scope) {
+      case 'folder': return <div className="empty empty-guide">
+        <p><b>このフォルダにはリンクがありません。</b></p>
+        <p>「＋ 追加」（Ctrl+N）、ファイルや URL のドロップ、コピーした URL・パスの貼り付け（Ctrl+V）で登録できます。一覧のリンクはサイドバーのフォルダへドラッグして移せます。</p>
+        {add}
+      </div>
+      case 'favorites': return <div className="empty empty-guide">
+        <p><b>お気に入りはまだありません。</b></p>
+        <p>一覧の ☆ を押すと、ここに表示します。</p>
+      </div>
+      case 'pinned': return <div className="empty empty-guide">
+        <p><b>ピン留めしたリンクはありません。</b></p>
+        <p>右クリックメニューの「フロートにピン留め」で、フロートに表示するリンクを選べます。</p>
+      </div>
+      case 'trash': return <p className="empty">ゴミ箱は空です。</p>
+      default: return <div className="empty empty-guide">
+        <p><b>まだリンクがありません。</b></p>
+        <p>「＋ 追加」（Ctrl+N）で Web ページ、ファイル、フォルダー、アプリを登録できます。ファイルや URL をこの画面にドロップするか、コピーした URL・パスを Ctrl+V で貼り付けても登録できます。</p>
+        {add}
+      </div>
+    }
+  }
   return <div id="app" className="manager app" {...drag}>
     <header className="titlebar" data-tauri-drag-region="">
       {narrow && <button ref={drawerToggle} className="drawer-toggle" title="ナビゲーション"
@@ -618,7 +665,7 @@ function Manager({ settings, revision, onSettings }: ManagerProps) {
           onLaunch={launch.request} onFavorite={item => { void toggleFavorite(item).catch(onError) }}
           onEdit={item => setPanel({ type: 'edit', item })}
           onMenu={(item, ids, x, y) => setMenu({ type: 'items', item, ids, x, y })}
-          onAction={act} onError={onError} />
+          onAction={act} onError={onError} empty={emptyState()} />
       </main>
     </div>
     <footer className="status"><span>{api.mode === 'desktop' ? '● ローカルモード' : '● ブラウザモック'}</span>
