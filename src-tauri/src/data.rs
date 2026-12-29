@@ -22,20 +22,20 @@ pub async fn list_items(app: AppHandle, query: ListQuery) -> NativeResult<ItemPa
     self::query(app, false, move |s| s.list(&query)).await
 }
 #[tauri::command]
-pub async fn list_folders(app: AppHandle) -> NativeResult<Vec<Folder>> {
-    query(app, false, |s| s.folders()).await
+pub async fn list_folders(app: AppHandle, workspace_id: Option<String>) -> NativeResult<Vec<Folder>> {
+    query(app, false, move |s| s.folders_in_workspace(workspace_id.as_deref())).await
 }
 #[tauri::command]
 pub async fn get_item(app: AppHandle, id: String) -> NativeResult<Item> {
     query(app, false, move |s| s.get_item(&id)).await
 }
 #[tauri::command]
-pub async fn create_item(app: AppHandle, input: ItemInput) -> NativeResult<Item> {
-    query(app, true, move |s| s.create_item(&input)).await
+pub async fn create_item(app: AppHandle, input: ItemInput, workspace_id: Option<String>) -> NativeResult<Item> {
+    query(app, true, move |s| s.create_item_in_workspace(&input, workspace_id.as_deref())).await
 }
 #[tauri::command]
-pub async fn create_items(app: AppHandle, inputs: Vec<ItemInput>) -> NativeResult<Vec<Item>> {
-    query(app, true, move |s| s.create_items(&inputs)).await
+pub async fn create_items(app: AppHandle, inputs: Vec<ItemInput>, workspace_id: Option<String>) -> NativeResult<Vec<Item>> {
+    query(app, true, move |s| s.create_items_in_workspace(&inputs, workspace_id.as_deref())).await
 }
 #[tauri::command]
 pub async fn update_item(app: AppHandle, id: String, input: ItemInput) -> NativeResult<Item> {
@@ -53,43 +53,26 @@ pub async fn set_favorite(app: AppHandle, id: String, favorite: bool) -> NativeR
 pub async fn duplicate_items(app: AppHandle, ids: Vec<String>) -> NativeResult<Vec<Item>> {
     query(app, true, move |s| s.duplicate_items(&ids)).await
 }
-/// A deletion up to this size can be undone once. Larger batches are not kept
-/// in memory while the app stays resident.
-const UNDO_LIMIT: usize = 1000;
-
-/// Returns whether `undo_delete` can restore this batch.
 #[tauri::command]
-pub async fn delete_items(app: AppHandle, ids: Vec<String>) -> NativeResult<bool> {
-    blocking(move || {
-        let state = app.state::<AppState>();
-        let removed = locked(&state.store)?.remove_items(&ids).map_err(failure)?;
-        let undoable = removed.len() <= UNDO_LIMIT;
-        *locked(&state.deleted)? = if undoable { removed } else { Vec::new() };
-        let _ = app.emit("data-changed", ());
-        Ok(undoable)
-    }).await
+pub async fn delete_items(app: AppHandle, ids: Vec<String>) -> NativeResult<()> {
+    query(app, true, move |s| s.delete_items(&ids)).await
 }
-/// Restores the most recent deletion with its IDs and order.
 #[tauri::command]
-pub async fn undo_delete(app: AppHandle) -> NativeResult<usize> {
-    blocking(move || {
-        let state = app.state::<AppState>();
-        let items = std::mem::take(&mut *locked(&state.deleted)?);
-        if items.is_empty() {
-            return Err("元に戻せる削除はありません。".into());
-        }
-        let restored = locked(&state.store)?.restore_items(&items);
-        match restored {
-            Ok(rows) => {
-                let _ = app.emit("data-changed", ());
-                Ok(rows.len())
-            }
-            Err(error) => {
-                *locked(&state.deleted)? = items;
-                Err(failure(error))
-            }
-        }
-    }).await
+pub async fn trash_items(app: AppHandle, ids: Vec<String>) -> NativeResult<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
+    query(app, true, move |s| s.trash_items(&ids, now)).await
+}
+#[tauri::command]
+pub async fn restore_items(app: AppHandle, ids: Vec<String>) -> NativeResult<()> {
+    query(app, true, move |s| s.restore_items(&ids)).await
+}
+#[tauri::command]
+pub async fn empty_trash(app: AppHandle, workspace_id: Option<String>) -> NativeResult<usize> {
+    query(app, true, move |s| s.empty_trash(workspace_id.as_deref())).await
+}
+#[tauri::command]
+pub async fn trash_count(app: AppHandle, workspace_id: Option<String>) -> NativeResult<u64> {
+    query(app, false, move |s| s.trash_count(workspace_id.as_deref())).await
 }
 #[tauri::command]
 pub async fn move_items(app: AppHandle, ids: Vec<String>, folder_id: Option<String>, before_id: Option<String>) -> NativeResult<()> {
@@ -100,8 +83,8 @@ pub async fn reorder_items(app: AppHandle, ids: Vec<String>, before_id: Option<S
     query(app, true, move |s| s.reorder_items(&ids, before_id.as_deref())).await
 }
 #[tauri::command]
-pub async fn create_folder(app: AppHandle, name: String, parent_id: Option<String>) -> NativeResult<Folder> {
-    query(app, true, move |s| s.create_folder(&name, parent_id.as_deref())).await
+pub async fn create_folder(app: AppHandle, name: String, parent_id: Option<String>, workspace_id: Option<String>) -> NativeResult<Folder> {
+    query(app, true, move |s| s.create_folder_in_workspace(&name, parent_id.as_deref(), workspace_id.as_deref())).await
 }
 #[tauri::command]
 pub async fn rename_folder(app: AppHandle, id: String, name: String) -> NativeResult<Folder> {
@@ -126,6 +109,123 @@ pub async fn move_folder(
 #[tauri::command]
 pub async fn delete_folder(app: AppHandle, id: String) -> NativeResult<()> {
     query(app, true, move |s| s.delete_folder(&id)).await
+}
+
+#[tauri::command]
+pub async fn list_workspaces(app: AppHandle) -> NativeResult<Vec<toberune_storage::Workspace>> {
+    query(app, false, |s| s.list_workspaces()).await
+}
+#[tauri::command]
+pub async fn create_workspace(app: AppHandle, name: String) -> NativeResult<toberune_storage::Workspace> {
+    query(app, true, move |s| s.create_workspace(&name)).await
+}
+#[tauri::command]
+pub async fn rename_workspace(app: AppHandle, id: String, name: String) -> NativeResult<toberune_storage::Workspace> {
+    query(app, true, move |s| s.rename_workspace(&id, &name)).await
+}
+#[tauri::command]
+pub async fn delete_workspace(app: AppHandle, id: String) -> NativeResult<()> {
+    query(app, true, move |s| s.delete_workspace(&id)).await
+}
+#[tauri::command]
+pub async fn list_smart_folders(app: AppHandle, workspace_id: Option<String>) -> NativeResult<Vec<toberune_storage::SmartFolder>> {
+    query(app, false, move |s| s.list_smart_folders(workspace_id.as_deref())).await
+}
+#[tauri::command]
+pub async fn save_smart_folder(
+    app: AppHandle, id: Option<String>, workspace_id: Option<String>, name: String,
+    criteria: toberune_storage::SmartCriteria,
+) -> NativeResult<toberune_storage::SmartFolder> {
+    query(app, true, move |s| s.save_smart_folder(id.as_deref(), workspace_id.as_deref(), &name, &criteria)).await
+}
+#[tauri::command]
+pub async fn delete_smart_folder(app: AppHandle, id: String) -> NativeResult<()> {
+    query(app, true, move |s| s.delete_smart_folder(&id)).await
+}
+#[tauri::command]
+pub async fn list_smart_folder_items(app: AppHandle, id: String, offset: u32, limit: u32) -> NativeResult<ItemPage> {
+    query(app, false, move |s| s.list_smart_folder_items(&id, offset, limit)).await
+}
+#[tauri::command]
+pub async fn list_launch_groups(app: AppHandle, workspace_id: Option<String>) -> NativeResult<Vec<toberune_storage::LaunchGroup>> {
+    query(app, false, move |s| s.list_launch_groups(workspace_id.as_deref())).await
+}
+#[tauri::command]
+pub async fn save_launch_group(
+    app: AppHandle, id: Option<String>, workspace_id: Option<String>, name: String,
+    entries: Vec<toberune_storage::LaunchGroupEntry>,
+) -> NativeResult<toberune_storage::LaunchGroup> {
+    query(app, true, move |s| s.save_launch_group(id.as_deref(), workspace_id.as_deref(), &name, &entries)).await
+}
+#[tauri::command]
+pub async fn delete_launch_group(app: AppHandle, id: String) -> NativeResult<()> {
+    query(app, true, move |s| s.delete_launch_group(&id)).await
+}
+#[tauri::command]
+pub async fn app_running(app: AppHandle, id: String) -> NativeResult<bool> {
+    let item = query(app, false, move |s| s.get_item(&id)).await?;
+    if item.input.kind != ItemKind::App || !item.input.args.is_empty() || item.deleted_at.is_some() {
+        return Ok(false);
+    }
+    blocking(move || Ok(toberune_platform::app_window_exists(&item.input.target))).await
+}
+
+/// Only probe a registered address that the user has just reviewed. Release the DB
+/// lock before network I/O and never forward the request to a redirect target.
+#[tauri::command]
+pub async fn check_web_link(app: AppHandle, id: String, expected: String) -> NativeResult<u16> {
+    let item = query(app, false, move |s| s.get_item(&id)).await?;
+    if item.deleted_at.is_some() || item.input.kind != ItemKind::Web || item.input.target != expected
+        || toberune_core::has_placeholders(&expected) {
+        return Err("対象が変更されたか、確認できないリンクです。".into());
+    }
+    probe_url(&expected).await
+}
+
+async fn probe_url(expected: &str) -> NativeResult<u16> {
+    let url = reqwest::Url::parse(expected).map_err(|_| "無効なURLです。")?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return Err("認証情報を含まない HTTP(S) のみ確認できます。".into());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build().map_err(|_| "通信を初期化できません。")?;
+    let response = client.head(url).send().await.map_err(|_| "接続できず判定できませんでした。")?;
+    Ok(response.status().as_u16())
+}
+
+#[tauri::command]
+pub async fn maintenance_report(app: AppHandle, workspace_id: Option<String>) -> NativeResult<toberune_storage::MaintenanceReport> {
+    query(app, false, move |s| s.maintenance_report(workspace_id.as_deref(), |p| std::path::Path::new(p).exists())).await
+}
+#[tauri::command]
+pub async fn replace_path_prefix(
+    app: AppHandle, workspace_id: Option<String>, from_prefix: String, to_prefix: String, dry_run: bool,
+) -> NativeResult<Vec<toberune_storage::PathReplacePreview>> {
+    query(app, !dry_run, move |s| s.replace_path_prefix(workspace_id.as_deref(), &from_prefix, &to_prefix, dry_run)).await
+}
+#[tauri::command]
+pub async fn analytics_summary(app: AppHandle, workspace_id: Option<String>) -> NativeResult<toberune_storage::AnalyticsSummary> {
+    query(app, false, move |s| s.analytics_summary(workspace_id.as_deref())).await
+}
+#[tauri::command]
+pub async fn capture_workspace_snapshot() -> NativeResult<Vec<toberune_storage::SnapshotEntry>> {
+    blocking(|| Ok(toberune_platform::capture_workspace_snapshot())).await
+}
+#[tauri::command]
+pub async fn record_item_usage(app: AppHandle, id: String) -> NativeResult<()> {
+    blocking(move || { record_launch(&app, &id); Ok(()) }).await
+}
+#[tauri::command]
+pub async fn launch_expanded(app: AppHandle, id: String, target: String, kind: ItemKind, args: Vec<String>) -> NativeResult<&'static str> {
+    blocking(move || {
+        let directory = toberune_platform::is_local_directory(&target);
+        let plan = toberune_platform::prepare_launch(&target, kind, &args, directory)?;
+        toberune_platform::launch(&plan)?;
+        record_launch(&app, &id);
+        Ok("opened")
+    }).await
 }
 
 #[tauri::command]
@@ -186,7 +286,11 @@ pub async fn launch_item(app: AppHandle, window: WebviewWindow, id: String, conf
     let label = window.label().to_owned();
     blocking(move || {
         let state = app.state::<AppState>();
-        let input = locked(&state.store)?.get_item(&id).map_err(failure)?.input;
+        let item = locked(&state.store)?.get_item(&id).map_err(failure)?;
+        let input = item.input;
+        if item.deleted_at.is_some() || expected.as_ref().is_some_and(|shown| !shown.matches(&input)) {
+            return Err("起動対象が変更されています。内容を再確認してください。".into());
+        }
         let directory = toberune_platform::is_local_directory(&input.target);
         let plan = toberune_platform::prepare_launch(&input.target, input.kind, &input.args, directory)?;
         // The plan passed to the operating system is built from exactly the
@@ -300,6 +404,30 @@ pub async fn item_icon(app: AppHandle, id: String) -> NativeResult<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn web_check_uses_head_and_does_not_follow_redirects() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/check", server.local_addr().unwrap());
+        let responder = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            assert!(request.starts_with("HEAD /check "));
+            for line in reader.lines() {
+                if line.unwrap().is_empty() { break; }
+            }
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        tauri::async_runtime::block_on(async {
+            assert!(probe_url("file:///C:/test").await.is_err());
+            assert!(probe_url("https://user:pw@example.test/").await.is_err());
+            assert_eq!(probe_url(&url).await.unwrap(), 302);
+        });
+        responder.join().unwrap();
+    }
+
     #[test]
     fn confirmation_binds_displayed_arguments_and_target() {
         let item = ItemInput::from_target(r"C:\Apps\sample.exe", false, None).unwrap();

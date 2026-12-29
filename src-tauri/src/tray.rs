@@ -9,7 +9,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let separator = PredefinedMenuItem::separator(app)?;
     let exit = MenuItem::with_id(app,"exit","完全終了",true,None::<&str>)?;
     let menu = Menu::with_items(app,&[&main,&quick,&float,&settings,&separator,&exit])?;
-    TrayIconBuilder::with_id("launcher").icon(Image::from_bytes(include_bytes!("../icons/icon.png"))?)
+    TrayIconBuilder::with_id("launcher").icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
         .tooltip("Toberune").menu(&menu).show_menu_on_left_click(false)
         .on_menu_event(|app,event| {
             let id = event.id().as_ref().to_owned();

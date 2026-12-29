@@ -24,6 +24,7 @@ export interface CollectionHandle {
 interface Props {
   ref: Ref<CollectionHandle>
   query: ListQuery
+  smartFolderId?: string | null
   revision: number
   settings: Settings
   selection: ReadonlySet<string>
@@ -37,23 +38,32 @@ interface Props {
   onMenu(item: Item, ids: string[], x: number, y: number): void
   onAction(action: SelectionAction, ids: string[]): void
   onError(cause: unknown): void
-  /** Replaces the plain message when the view has no links. */
   empty?: ReactNode
 }
 
 /** Page in viewport-sized blocks. Normal scrolling never fetches the entire result set. */
-function usePage(query: ListQuery | null, revision: number, first: number, visible: number, onError: Props['onError']) {
+function usePage(
+  query: ListQuery | null,
+  smartFolderId: string | null | undefined,
+  revision: number,
+  first: number,
+  visible: number,
+  onError: Props['onError'],
+) {
   const offset = Math.floor(first / PAGE) * PAGE
   const limit = Math.max(PAGE, Math.ceil((first + visible - offset) / PAGE) * PAGE)
   const [page, setPage] = useState<(ItemPage & { offset: number }) | null>(null)
   useEffect(() => {
-    if (!query) return
+    if (!query && !smartFolderId) return
     let current = true
-    void api.list({ ...query, offset, limit }).then(data => {
+    const req = smartFolderId
+      ? api.listSmartFolderItems(smartFolderId, offset, limit)
+      : api.list({ ...query!, offset, limit })
+    void req.then(data => {
       if (current) setPage({ ...data, offset })
     }).catch(error => { if (current) onError(error) })
     return () => { current = false }
-  }, [query, offset, limit, revision, onError])
+  }, [query, smartFolderId, offset, limit, revision, onError])
   return page
 }
 
@@ -76,12 +86,13 @@ function groupHeight(count: number, columns: number) {
   return count ? Math.ceil(count / columns) * (CARD + GAP) - GAP : 0
 }
 
-export function ItemCollection({ ref, query, revision, settings, selection, select, onCount,
+export function ItemCollection({ ref, query, smartFolderId, revision, settings, selection, select, onCount,
   onSort, onResize, onLaunch, onFavorite, onEdit, onMenu, onAction, onError, empty }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const cursor = useRef<Cursor | null>(null)
   const anchor = useRef<Cursor | null>(null)
   const serial = useRef(0)
+  const scrollFrame = useRef<number | null>(null)
   const [active, setActive] = useState<string>()
   const [scroll, setScroll] = useState(0)
   const [size, setSize] = useState({ width: 800, height: 600 })
@@ -93,14 +104,14 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
   const pitch = cards ? CARD + GAP : ROW
   const visible = (Math.ceil(size.height / pitch) + 2 * OVERSCAN + 1) * columns
   const favoritesQuery = useMemo<ListQuery | null>(() =>
-    cards && query.scope === 'all' && !query.text && !query.kind ? { ...query, scope: 'favorites' } : null,
-  [cards, query])
+    cards && !smartFolderId && query.scope === 'all' && !query.text && !query.kind ? { ...query, scope: 'favorites' } : null,
+  [cards, smartFolderId, query])
   const favFirst = firstVisible(scroll, SECTION, pitch, columns)
-  const favorites = usePage(favoritesQuery, revision, favFirst, visible, onError)
+  const favorites = usePage(favoritesQuery, null, revision, favFirst, visible, onError)
   const favoriteCount = favoritesQuery ? favorites?.total ?? 0 : 0
   const resultStart = cards ? (favoriteCount ? 2 * SECTION + groupHeight(favoriteCount, columns) : 0) : HEADER
   const first = firstVisible(scroll, resultStart, pitch, columns)
-  const results = usePage(query, revision, first, visible, onError)
+  const results = usePage(smartFolderId ? null : query, smartFolderId, revision, first, visible, onError)
   const count = results?.total ?? 0
 
   useLayoutEffect(() => {
@@ -115,9 +126,20 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
     observer.observe(node)
     return () => observer.disconnect()
   }, [])
+  useLayoutEffect(() => {
+    if (host.current) host.current.scrollTop = 0
+    setScroll(0)
+    serial.current++
+    cursor.current = null
+    anchor.current = null
+    setActive(undefined)
+  }, [query, smartFolderId, cards])
   const loaded = results !== null
   useLayoutEffect(() => { if (loaded) onCount(count) }, [loaded, count, onCount])
-  useEffect(() => () => { serial.current++ }, [])
+  useEffect(() => () => {
+    serial.current++
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current)
+  }, [])
   useLayoutEffect(() => {
     const focused = cursor.current?.id
     if (selection.size && (!focused || selection.has(focused))) return
@@ -339,7 +361,14 @@ export function ItemCollection({ ref, query, revision, settings, selection, sele
   return <div ref={host} className={'listwrap' + (cards ? ' cardwrap' : '')} data-list-surface=""
     role="grid" aria-label={cards ? 'リンクのカード' : 'リンク一覧'} aria-rowcount={count + (cards ? 0 : 1)}
     aria-multiselectable="true" aria-activedescendant={active} tabIndex={0}
-    onScroll={e => setScroll(e.currentTarget.scrollTop)} onKeyDown={e => { void keyAction(e).catch(onError) }}>
+    onScroll={e => {
+      const top = e.currentTarget.scrollTop
+      if (scrollFrame.current !== null) return
+      scrollFrame.current = requestAnimationFrame(() => {
+        scrollFrame.current = null
+        setScroll(host.current?.scrollTop ?? top)
+      })
+    }} onKeyDown={e => { void keyAction(e).catch(onError) }}>
     {cards ? <div className="card-surface" style={{ height: resultStart + groupHeight(count, columns) }}>
       {favoriteCount > 0 && <>
         <h2 className="card-heading">★ お気に入り</h2>

@@ -1,11 +1,12 @@
 export const kindLabels = {
   web: 'Web', file: 'ファイル', folder: 'フォルダ', app: 'アプリ',
   shortcut: 'ショートカット', script: 'スクリプト', unc: '共有', uri: 'URI',
+  snippet: 'スニペット',
 } as const
 
 export type ItemKind = keyof typeof kindLabels
 /** Recent and frequent list only launched items, each in its own order. */
-export type Scope = 'all' | 'folder' | 'favorites' | 'pinned' | 'recent' | 'frequent'
+export type Scope = 'all' | 'folder' | 'favorites' | 'pinned' | 'recent' | 'frequent' | 'trash'
 /** Recent and frequent put launched items first and are always newest or most first. */
 export type SortKey = 'manual' | 'name' | 'kind' | 'target' | 'tags' | 'recent' | 'frequent'
 /** Relevance ranks name and alias matches for quick search. It is never a saved list order. */
@@ -17,8 +18,6 @@ export type RuntimeMode = 'desktop' | 'mock' | 'unavailable'
 export type WindowKind = 'main' | 'quick' | 'float' | 'settings' | 'tray'
 export type LaunchResult = 'opened' | 'confirmationRequired' | 'simulated'
 export type Unsubscribe = () => void
-/** The largest deletion both adapters keep for one undo. */
-export const UNDO_DELETE_LIMIT = 1000
 
 export interface Folder {
   id: string
@@ -41,9 +40,82 @@ export interface ItemInput {
 export interface Item extends Required<ItemInput> {
   id: string
   position: number
+  deletedAt?: number | null
+}
+export interface Workspace {
+  id: string
+  name: string
+  position: number
+}
+export interface SmartCriteria {
+  text?: string
+  kind?: ItemKind | null
+  tag?: string | null
+  favoriteOnly?: boolean
+  pinnedOnly?: boolean
+  unlaunchedOnly?: boolean
+  minLaunches?: number | null
+}
+export interface SmartFolder {
+  id: string
+  name: string
+  criteria: SmartCriteria
+  position: number
+}
+export interface LaunchGroupEntry {
+  itemId: string
+  delayMs: number
+}
+export interface LaunchGroup {
+  id: string
+  name: string
+  entries: LaunchGroupEntry[]
+  position: number
+}
+export interface DuplicateGroup {
+  target: string
+  items: Item[]
+}
+export interface MaintenanceReport {
+  missingItems: Item[]
+  duplicateGroups: DuplicateGroup[]
+  checkedLocalCount: number
+}
+export interface PathReplacePreview {
+  itemId: string
+  name: string
+  before: string
+  after: string
+}
+export interface KindCount {
+  kind: ItemKind
+  count: number
+}
+export interface RankedItem {
+  id: string
+  name: string
+  kind: ItemKind
+  count: number
+  lastLaunchedAt: number
+}
+export interface AnalyticsSummary {
+  totalItems: number
+  totalLaunches: number
+  unlaunchedCount: number
+  byKind: KindCount[]
+  topItems: RankedItem[]
+  byHour: number[]
+}
+export interface SnapshotEntry {
+  name: string
+  target: string
+  kind: ItemKind
 }
 export type LaunchTarget = Pick<Item, 'target' | 'kind' | 'args'>
 export interface ListQuery {
+  tag?: string
+  exactTarget?: string
+  workspaceId?: string | null
   scope?: Scope
   folderId?: string | null
   text?: string
@@ -56,7 +128,6 @@ export interface ListQuery {
 export interface ItemPage { items: Item[]; total: number }
 export interface DropPosition { x: number; y: number }
 export interface Settings {
-  /** 'system' follows the Windows light or dark mode. */
   theme: 'light' | 'dark' | 'system'
   view: 'list' | 'cards'
   sort: SortKey
@@ -74,34 +145,73 @@ export interface Settings {
   /** The number of launches the history retains, 10 to 10,000. */
   historyLimit: number
 }
+/** What an import does with a link whose target is already registered or repeated in the file. */
+export type DuplicatePolicy = 'skip' | 'add'
+export interface ImportResult {
+  folders: number
+  added: number
+  duplicates: number
+  /** Entries left out while reading, such as javascript: links. */
+  skipped: number
+  file: string
+}
+export interface ExportResult { folders: number; items: number; file: string }
+export type BackupKind = 'backup' | 'beforeRestore'
+export interface BackupEntry {
+  name: string
+  kind: BackupKind
+  /** UTC milliseconds since the Unix epoch. */
+  createdAt: number
+  size: number
+}
 export const defaultSettings: Readonly<Settings> = {
   theme: 'light', view: 'list', sort: 'manual', descending: false, columnWidths: {},
-  hotkey: 'Ctrl+Alt+Space', closeAction: 'tray', autostart: false,
+  hotkey: 'Alt+K', closeAction: 'tray', autostart: false,
   startupMode: 'main', floatMode: 'dock', alwaysOnTop: true, searchEngine: 'google',
   recordHistory: true, historyLimit: 1000,
 }
 export interface LauncherApi {
   readonly mode: RuntimeMode
   list(query?: ListQuery): Promise<ItemPage>
-  folders(): Promise<Folder[]>
+  folders(workspaceId?: string | null): Promise<Folder[]>
   getItem(id: string): Promise<Item>
-  createItem(input: ItemInput): Promise<Item>
-  createItems(inputs: ItemInput[]): Promise<Item[]>
+  createItem(input: ItemInput, workspaceId?: string | null): Promise<Item>
+  createItems(inputs: ItemInput[], workspaceId?: string | null): Promise<Item[]>
   updateItem(id: string, input: ItemInput): Promise<Item>
   setFavorite(id: string, favorite: boolean): Promise<Item>
   setPinned(id: string, pinned: boolean): Promise<Item>
   duplicateItems(ids: string[]): Promise<Item[]>
-  /** Resolves true when undoDelete can restore this batch. */
-  deleteItems(ids: string[]): Promise<boolean>
-  /** Restores the most recent deletion with its IDs and order, and returns the count. */
-  undoDelete(): Promise<number>
+  deleteItems(ids: string[]): Promise<void>
+  trashItems(ids: string[]): Promise<void>
+  restoreItems(ids: string[]): Promise<void>
+  emptyTrash(workspaceId?: string | null): Promise<number>
+  trashCount(workspaceId?: string | null): Promise<number>
   moveItems(ids: string[], folderId: string | null, beforeId?: string | null): Promise<void>
   reorderItems(ids: string[], beforeId?: string | null): Promise<void>
-  createFolder(name: string, parentId?: string | null): Promise<Folder>
+  createFolder(name: string, parentId?: string | null, workspaceId?: string | null): Promise<Folder>
   renameFolder(id: string, name: string): Promise<Folder>
   moveFolder(id: string, parentId: string | null, beforeId?: string | null): Promise<void>
   deleteFolder(id: string): Promise<void>
+  listWorkspaces(): Promise<Workspace[]>
+  createWorkspace(name: string): Promise<Workspace>
+  renameWorkspace(id: string, name: string): Promise<Workspace>
+  deleteWorkspace(id: string): Promise<void>
+  listSmartFolders(workspaceId?: string | null): Promise<SmartFolder[]>
+  saveSmartFolder(id: string | null, name: string, criteria: SmartCriteria, workspaceId?: string | null): Promise<SmartFolder>
+  deleteSmartFolder(id: string): Promise<void>
+  listSmartFolderItems(id: string, offset?: number, limit?: number): Promise<ItemPage>
+  listLaunchGroups(workspaceId?: string | null): Promise<LaunchGroup[]>
+  saveLaunchGroup(id: string | null, name: string, entries: LaunchGroupEntry[], workspaceId?: string | null): Promise<LaunchGroup>
+  deleteLaunchGroup(id: string): Promise<void>
+  appRunning(id: string): Promise<boolean>
+  checkWebLink(id: string, expected: string): Promise<number | null>
+  maintenanceReport(workspaceId?: string | null): Promise<MaintenanceReport>
+  replacePathPrefix(fromPrefix: string, toPrefix: string, dryRun: boolean, workspaceId?: string | null): Promise<PathReplacePreview[]>
+  analyticsSummary(workspaceId?: string | null): Promise<AnalyticsSummary>
+  captureWorkspaceSnapshot(): Promise<SnapshotEntry[]>
   launchItem(id: string, confirmed?: boolean, expected?: LaunchTarget): Promise<LaunchResult>
+  launchExpanded(id: string, target: string, kind: ItemKind, args?: string[]): Promise<LaunchResult>
+  recordItemUsage(id: string): Promise<void>
   /** Opens an unregistered HTTP(S) URL typed into quick search. */
   openUrl(url: string): Promise<LaunchResult>
   /** Searches the text with the configured search engine in the default browser. */
@@ -114,6 +224,16 @@ export interface LauncherApi {
   itemIcon(id: string): Promise<string | null>
   importPaths(paths: string[], folderId: string | null): Promise<Item[]>
   onDropPaths(handler: (paths: string[], position: DropPosition) => void): Promise<Unsubscribe>
+  /** Asks the user for a Netscape bookmark file. Null when the choice is cancelled. */
+  importBookmarks(duplicates: DuplicatePolicy, folderName: string): Promise<ImportResult | null>
+  /** Asks the user for a Toberune export file. Null when the choice is cancelled. */
+  importData(duplicates: DuplicatePolicy): Promise<ImportResult | null>
+  /** Every item, or the listed items and the folders above them. Null when cancelled. */
+  exportData(ids: string[] | null, fileName: string): Promise<ExportResult | null>
+  listBackups(): Promise<BackupEntry[]>
+  createBackup(): Promise<BackupEntry>
+  /** Returns the generation that saved the replaced data. */
+  restoreBackup(name: string): Promise<BackupEntry>
   getSettings(): Promise<Settings>
   updateSettings(patch: Partial<Settings>): Promise<Settings>
   getStartupNotice(): Promise<string | null>

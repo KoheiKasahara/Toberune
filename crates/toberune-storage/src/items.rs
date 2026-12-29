@@ -3,13 +3,13 @@ use crate::query::item_by_id;
 use crate::{Item, ItemInput, Result, Store, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashSet;
-use toberune_core::{fold, search_text};
+use toberune_core::fold;
 
 const INSERT: &str = "INSERT INTO items
     (id, folder_id, name, target, kind, memo, tags, aliases, favorite,
-     name_key, target_key, tags_key, search_text, position, pinned, args, aliases_key)
+     name_key, target_key, tags_key, search_text, position, pinned, args, aliases_key, workspace_id)
     VALUES (COALESCE(?1, lower(hex(randomblob(16)))), ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-            ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
     RETURNING id, position";
 
 const UPDATE: &str = "UPDATE items SET
@@ -19,41 +19,81 @@ const UPDATE: &str = "UPDATE items SET
     pinned = ?15, args = ?16, aliases_key = ?17
     WHERE id = ?1 RETURNING id, position";
 
-fn next_position(conn: &Connection) -> Result<i64> {
+pub(super) fn next_position(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM items", [], |r| r.get(0))?)
 }
 
-/// How a row is written: a new ID, a restored ID, or an existing row.
-#[derive(Clone, Copy)]
-enum Row<'a> {
-    New,
-    Restore(&'a str),
-    Update(&'a str),
-}
-
-fn write_item(
+pub(super) fn write_item(
     conn: &Connection,
-    row: Row<'_>,
+    id: Option<&str>,
     input: &ItemInput,
     position: i64,
 ) -> Result<Item> {
+    write_item_in_workspace(conn, id, input, position, crate::DEFAULT_WORKSPACE_ID)
+}
+
+pub(super) fn write_item_in_workspace(
+    conn: &Connection,
+    id: Option<&str>,
+    input: &ItemInput,
+    position: i64,
+    workspace_id: &str,
+) -> Result<Item> {
     let input = input.cleaned()?;
-    let (sql, id) = match row {
-        Row::New => (INSERT, None),
-        Row::Restore(id) => (INSERT, Some(id)),
-        Row::Update(id) => (UPDATE, Some(id)),
+    let tags_json = if input.tags.is_empty() {
+        "[]".to_owned()
+    } else {
+        serde_json::to_string(&input.tags)?
     };
-    let (id, position) = conn.prepare_cached(sql)?.query_row(
-        params![
-            id, input.folder_id, input.name, input.target, input.kind.as_str(), input.memo,
-            serde_json::to_string(&input.tags)?, serde_json::to_string(&input.aliases)?,
-            input.favorite, fold(&input.name), fold(&input.target),
-            fold(&input.tags.join("\u{1f}")), input.search_text(), position, input.pinned,
-            serde_json::to_string(&input.args)?, input.aliases_key(),
-        ],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()?.ok_or(StoreError::ItemNotFound)?;
-    Ok(Item { id, input, position })
+    let aliases_json = if input.aliases.is_empty() {
+        "[]".to_owned()
+    } else {
+        serde_json::to_string(&input.aliases)?
+    };
+    let args_json = if input.args.is_empty() {
+        "[]".to_owned()
+    } else {
+        serde_json::to_string(&input.args)?
+    };
+    let name_key = fold(&input.name);
+    let target_key = fold(&input.target);
+    let memo_key = fold(&input.memo);
+    let tags_key = if input.tags.is_empty() {
+        String::new()
+    } else {
+        fold(&input.tags.join("\u{1f}"))
+    };
+    let aliases_key = if input.aliases.is_empty() {
+        String::new()
+    } else {
+        fold(&input.aliases.join("\u{1f}"))
+    };
+    let combined = toberune_core::join_search_keys(&name_key, &target_key, &memo_key, &tags_key, &aliases_key);
+
+    let (id, position) = if let Some(existing_id) = id {
+        conn.prepare_cached(UPDATE)?.query_row(
+            params![
+                existing_id, input.folder_id, input.name, input.target, input.kind.as_str(), input.memo,
+                tags_json, aliases_json,
+                input.favorite, name_key, target_key,
+                tags_key, combined, position, input.pinned,
+                args_json, aliases_key,
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or(StoreError::ItemNotFound)?
+    } else {
+        conn.prepare_cached(INSERT)?.query_row(
+            params![
+                id, input.folder_id, input.name, input.target, input.kind.as_str(), input.memo,
+                tags_json, aliases_json,
+                input.favorite, name_key, target_key,
+                tags_key, combined, position, input.pinned,
+                args_json, aliases_key, workspace_id,
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or(StoreError::ItemNotFound)?
+    };
+    Ok(Item { id, input, position, deleted_at: None })
 }
 
 /// Recompute every stored search key after the folding rules change.
@@ -70,15 +110,20 @@ pub(crate) fn refresh_search_keys(conn: &Connection) -> Result<()> {
     for (rowid, name, target, memo, tags, aliases) in rows {
         let tags: Vec<String> = serde_json::from_str(&tags)?;
         let aliases: Vec<String> = serde_json::from_str(&aliases)?;
+        let name_key = fold(&name);
+        let target_key = fold(&target);
+        let memo_key = fold(&memo);
+        let tags_key = if tags.is_empty() { String::new() } else { fold(&tags.join("\u{1f}")) };
+        let aliases_key = if aliases.is_empty() { String::new() } else { fold(&aliases.join("\u{1f}")) };
+        let combined = toberune_core::join_search_keys(&name_key, &target_key, &memo_key, &tags_key, &aliases_key);
         update.execute(params![
-            rowid, fold(&name), fold(&target), fold(&tags.join("\u{1f}")), fold(&aliases.join("\u{1f}")),
-            search_text(&name, &target, &memo, &tags, &aliases),
+            rowid, name_key, target_key, tags_key, aliases_key, combined,
         ])?;
     }
     Ok(())
 }
 
-fn check_ids(ids: &[String]) -> Result<()> {
+pub(super) fn check_ids(ids: &[String]) -> Result<()> {
     let unique: HashSet<_> = ids.iter().collect();
     if unique.len() != ids.len() {
         return Err(StoreError::Invalid("項目が重複しています。"));
@@ -93,14 +138,24 @@ enum Destination<'a> {
 
 impl Store {
     pub fn create_item(&mut self, input: &ItemInput) -> Result<Item> {
+        self.create_item_in_workspace(input, None)
+    }
+
+    pub fn create_item_in_workspace(&mut self, input: &ItemInput, workspace_id: Option<&str>) -> Result<Item> {
+        let ws = workspace_id.unwrap_or(crate::DEFAULT_WORKSPACE_ID);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_folder(&tx, input.folder_id.as_deref())?;
-        let item = write_item(&tx, Row::New, input, next_position(&tx)?)?;
+        let item = write_item_in_workspace(&tx, None, input, next_position(&tx)?, ws)?;
         tx.commit()?;
         Ok(item)
     }
 
     pub fn create_items(&mut self, inputs: &[ItemInput]) -> Result<Vec<Item>> {
+        self.create_items_in_workspace(inputs, None)
+    }
+
+    pub fn create_items_in_workspace(&mut self, inputs: &[ItemInput], workspace_id: Option<&str>) -> Result<Vec<Item>> {
+        let ws = workspace_id.unwrap_or(crate::DEFAULT_WORKSPACE_ID);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let first = next_position(&tx)?;
         let mut folders = HashSet::new();
@@ -109,7 +164,7 @@ impl Store {
             if folders.insert(input.folder_id.as_deref()) {
                 ensure_folder(&tx, input.folder_id.as_deref())?;
             }
-            items.push(write_item(&tx, Row::New, input, first + index as i64)?);
+            items.push(write_item_in_workspace(&tx, None, input, first + index as i64, ws)?);
         }
         tx.commit()?;
         Ok(items)
@@ -118,7 +173,7 @@ impl Store {
     pub fn update_item(&mut self, id: &str, input: &ItemInput) -> Result<Item> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_folder(&tx, input.folder_id.as_deref())?;
-        let item = write_item(&tx, Row::Update(id), input, next_position(&tx)?)?;
+        let item = write_item(&tx, Some(id), input, next_position(&tx)?)?;
         tx.commit()?;
         Ok(item)
     }
@@ -149,54 +204,25 @@ impl Store {
         for (index, id) in ids.iter().enumerate() {
             let mut input = item_by_id(&tx, id)?.input;
             input.name.push_str(" のコピー");
-            copies.push(write_item(&tx, Row::New, &input, first + index as i64)?);
+            copies.push(write_item(&tx, None, &input, first + index as i64)?);
         }
         tx.commit()?;
         Ok(copies)
     }
 
     pub fn delete_items(&mut self, ids: &[String]) -> Result<()> {
-        self.remove_items(ids).map(drop)
-    }
-
-    /// Delete the items and return their rows, so a caller can restore them.
-    pub fn remove_items(&mut self, ids: &[String]) -> Result<Vec<Item>> {
         check_ids(ids)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut removed = Vec::with_capacity(ids.len());
         {
             let mut statement = tx.prepare_cached("DELETE FROM items WHERE id = ?")?;
             for id in ids {
-                removed.push(item_by_id(&tx, id)?);
-                statement.execute([id])?;
+                if statement.execute([id])? == 0 {
+                    return Err(StoreError::ItemNotFound);
+                }
             }
         }
         tx.commit()?;
-        Ok(removed)
-    }
-
-    /// Put removed rows back with their IDs and manual positions. A row whose
-    /// folder has been deleted since returns to the top level.
-    pub fn restore_items(&mut self, items: &[Item]) -> Result<Vec<Item>> {
-        let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
-        check_ids(&ids)?;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut restored = Vec::with_capacity(items.len());
-        for item in items {
-            let exists: bool = tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM items WHERE id = ?)")?
-                .query_row([&item.id], |row| row.get(0))?;
-            if exists {
-                return Err(StoreError::Invalid("同じ項目がすでにあるため元に戻せません。"));
-            }
-            let mut input = item.input.clone();
-            match ensure_folder(&tx, input.folder_id.as_deref()) {
-                Err(StoreError::FolderNotFound) => input.folder_id = None,
-                other => other?,
-            }
-            restored.push(write_item(&tx, Row::Restore(&item.id), &input, item.position)?);
-        }
-        tx.commit()?;
-        Ok(restored)
+        Ok(())
     }
 
     /// The destination is expressed by a stable sibling ID, including when the

@@ -4,6 +4,7 @@
 #[cfg(windows)] mod desktop;
 #[cfg(windows)] mod geometry;
 #[cfg(windows)] mod settings;
+#[cfg(windows)] mod transfer;
 #[cfg(windows)] mod tray;
 #[cfg(windows)] mod windows;
 #[cfg(windows)] use desktop::{blocking, failure, locked, AppState, NativeResult};

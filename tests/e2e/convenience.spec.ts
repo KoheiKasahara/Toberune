@@ -1,44 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
-import { dataRows, itemRow, openManager } from './manager'
-
-async function names(page: Page, count: number) {
-  return page.locator(dataRows).locator('.namecell b').evaluateAll((rows, n) => rows.slice(0, n).map(row => row.textContent), count)
-}
-
-test('削除は通知の「元に戻す」と Ctrl+Z で同じ位置に復元する', async ({ page }) => {
-  await openManager(page)
-  const grid = page.getByRole('grid', { name: 'リンク一覧', exact: true })
-  const dialog = page.getByRole('dialog')
-  const before = await names(page, 6)
-
-  await itemRow(page, 'VS Code').click()
-  await itemRow(page, 'Cloudflare').click({ modifiers: ['Shift'] })
-  await grid.press('Delete')
-  await expect(dialog).toContainText('Ctrl+Z で復元できます')
-  await dialog.getByRole('button', { name: '削除', exact: true }).click()
-  const toast = page.getByRole('status').filter({ hasText: '3 件のリンクを削除しました。' })
-  await expect(toast).toBeVisible()
-  await expect(itemRow(page, '開発フォルダ')).toHaveCount(0)
-  await toast.getByRole('button', { name: '元に戻す', exact: true }).click()
-  await expect(page.getByText('3 件のリンクを元に戻しました。')).toBeVisible()
-  expect(await names(page, 6)).toEqual(before)
-
-  await itemRow(page, 'ChatGPT').click({ button: 'right' })
-  await expect(page.getByRole('menuitem', { name: '削除', exact: true })).toHaveAttribute('aria-keyshortcuts', 'Delete')
-  await page.getByRole('menuitem', { name: '削除', exact: true }).click()
-  await dialog.getByRole('button', { name: '削除', exact: true }).click()
-  await expect(itemRow(page, 'ChatGPT')).toHaveCount(0)
-  // A text field keeps its own undo.
-  await page.locator('#search').focus()
-  await page.keyboard.press('Control+z')
-  await expect(itemRow(page, 'ChatGPT')).toHaveCount(0)
-  await grid.focus()
-  await page.keyboard.press('Control+z')
-  await expect(itemRow(page, 'ChatGPT')).toBeVisible()
-  expect(await names(page, 6)).toEqual(before)
-  await page.keyboard.press('Control+z')
-  await expect(page.locator('.status')).toContainText('58 件登録済み')
-})
+import { expect, test } from '@playwright/test'
+import { itemRow, openManager } from './manager'
 
 test('リンク先のコピーと、コピーした URL・パスの貼り付け登録', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -56,27 +17,13 @@ test('リンク先のコピーと、コピーした URL・パスの貼り付け�
   await grid.press('Control+c')
   await expect(page.getByText('2 件のリンク先をコピーしました。')).toBeVisible()
   expect((await clipboard()).split(/\r?\n/u)).toEqual(['https://github.com', 'https://chatgpt.com'])
-
-  await page.locator('aside').getByRole('button', { name: '個人サイト', exact: true }).click()
-  const empty = page.locator('.empty-guide')
-  await expect(empty).toBeHidden()
-  await page.evaluate(() => navigator.clipboard.writeText('"C:\\資料\\議事録 12月.docx"\r\nwww.example.com/paste'))
+  await page.evaluate(() => navigator.clipboard.writeText('https://example.test/paste-a\nwww.example.test/paste-b'))
   await grid.focus()
-  await page.keyboard.press('Control+v')
-  await expect(page.getByText('2 件のリンクを貼り付けて登録しました。')).toBeVisible()
-  await expect(itemRow(page, '議事録 12月.docx')).toHaveAttribute('aria-selected', 'true')
-  await expect(itemRow(page, 'https://www.example.com/paste')).toBeVisible()
+  await grid.press('Control+v')
+  await expect(page.getByText('2 件を登録、重複 0 件をスキップしました。')).toBeVisible()
+  await page.locator('#search').fill('example.test/paste')
+  await expect(page.locator('[data-id]').filter({ hasText: 'example.test/paste-a' })).toHaveCount(1)
 
-  // The search field pastes text as usual.
-  const search = page.locator('#search')
-  await search.focus()
-  await page.keyboard.press('Control+v')
-  await expect(search).toHaveValue(/議事録/u)
-  await search.fill('')
-  await page.evaluate(() => navigator.clipboard.writeText('メモ書き'))
-  await grid.focus()
-  await page.keyboard.press('Control+v')
-  await expect(page.getByRole('alert')).toContainText('貼り付けた内容を登録できません。')
 })
 
 test('空の一覧では状況に応じた案内と操作を出す', async ({ page }) => {

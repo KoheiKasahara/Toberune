@@ -57,6 +57,9 @@ pub fn set_main_idle(window: WebviewWindow, idle: bool) -> NativeResult<()> {
 
 fn dismiss(app: &AppHandle, label: &str, to_tray: bool) -> NativeResult<()> {
     if let Some(win) = app.get_webview_window(label) {
+        if label == "quick" {
+            app.state::<AppState>().quick_running.store(false, Ordering::Release);
+        }
         let save = geometry::save(app,&win);
         let confirming = locked(&app.state::<AppState>().confirmations)?.remove(label).is_some();
         let state = app.state::<AppState>();
@@ -144,12 +147,21 @@ pub fn toggle_quick(app: &AppHandle) -> NativeResult<()> {
     open(app,"quick",&prefs)
 }
 
+#[tauri::command]
+pub fn set_quick_running(app: AppHandle, window: WebviewWindow, running: bool) -> NativeResult<()> {
+    if window.label() != "quick" { return Err("高速検索からのみ変更できます。".into()); }
+    app.state::<AppState>().quick_running.store(running, Ordering::Release);
+    Ok(())
+}
+
 /// Quick search closes when another window takes focus. The check runs after
 /// the event is queued, so a window shown again in the meantime stays open.
 pub fn close_unfocused_quick(app: &AppHandle) -> NativeResult<()> {
     let state = app.state::<AppState>();
     let _transition = locked(&state.window_gate)?;
     if let Some(win) = app.get_webview_window("quick") {
+        // The first launched application can take focus before later steps run.
+        if state.quick_running.load(Ordering::Acquire) { return Ok(()); }
         if win.is_visible().map_err(failure)? && !win.is_focused().map_err(failure)? {
             return dismiss(app,"quick",false);
         }

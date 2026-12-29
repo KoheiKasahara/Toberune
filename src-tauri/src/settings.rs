@@ -32,7 +32,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "light".into(), view: "list".into(), sort: SortKey::Manual,
-            descending: false, column_widths: BTreeMap::new(), hotkey: "Ctrl+Alt+Space".into(),
+            descending: false, column_widths: BTreeMap::new(), hotkey: "Alt+K".into(),
             close_action: "tray".into(), autostart: false, startup_mode: "main".into(),
             float_mode: "dock".into(), always_on_top: true, search_engine: "google".into(),
             record_history: true, history_limit: 1000,
