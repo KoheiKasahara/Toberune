@@ -50,6 +50,16 @@ export async function reviewImage(page: Page, name: string, target: Page | Locat
   if (captureCandidates) {
     await target.screenshot({ path: test.info().outputPath(name + '.png'), animations: 'disabled', caret: 'hide' })
   } else if (process.platform === 'win32' && !process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE) {
-    await expect(target).toHaveScreenshot(name + '.png', { maxDiffPixelRatio: 0.002 })
+    // The product leaves Japanese glyphs to the OS fallback for 'Segoe UI'. The reviewed
+    // baselines come from the Windows CI runner, whose fallback is Yu Gothic, while recent
+    // Windows 11 builds fall back to Yu Gothic UI. Pin the runner's font only while comparing.
+    const font = await page.addStyleTag({
+      content: "*, *::before, *::after { font-family: 'Segoe UI', 'Yu Gothic', system-ui, sans-serif !important }",
+    })
+    try {
+      await expect(target).toHaveScreenshot(name + '.png', { maxDiffPixelRatio: 0.002 })
+    } finally {
+      await font.evaluate(el => (el as Element).remove())
+    }
   }
 }
